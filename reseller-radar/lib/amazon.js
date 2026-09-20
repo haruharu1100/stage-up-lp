@@ -554,7 +554,7 @@ export async function estimateFees(amazonPrice, shipMethod) {
 // 設定値と1件分の値から calculateProfit への入力を組み立てる（共通化）。
 //  keepaFees: { referralRate, fbaFee } … Keepa由来の手数料推定。あればこれを
 //  「推定値」として優先し、無ければ設定の一律値へフォールバックする。
-function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees }) {
+function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees, confirmedFees }) {
   const isFBA = shipMethod === "FBA";
   if (!settings.includeFees) {
     // 手数料を含めない設定のときは、経費0で純粋に「売価−仕入値」を見る。
@@ -573,6 +573,12 @@ function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees
     };
   }
   const kf = keepaFees || {};
+  const cf = confirmedFees || {};
+  // ★SP-APIで手数料の「実額」が取れていれば最優先で確定値として使う。
+  //   販売手数料＝金額で渡し referralConfirmed:true、FBA手数料＝estimated:false。
+  //   これにより計算クラスが PROFIT_ESTIMATED → PROFIT_CONFIRMED へ格上げされ得る。
+  const hasConfirmedReferral = cf.confirmed === true && cf.referralFee != null;
+  const hasConfirmedFba = cf.confirmed === true && cf.fbaFee != null;
   // 販売手数料率：Keepaのカテゴリ別率があればそれを優先（無ければ設定の一律値）。
   //   いずれも referralConfirmed は付けない＝推定(ESTIMATED)のまま（偽の精度を出さない）。
   const referralRate = kf.referralRate != null ? kf.referralRate : settings.referralRate;
@@ -581,11 +587,18 @@ function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees
   return {
     salePrice,
     buyPrice,
-    // 率は設定/Keepa由来＝SP-API未確定なので推定（referralConfirmed は付けない）。
-    referralRate,
+    // 販売手数料：SP-API実額（確定）を最優先。無ければ率で推定。
+    referralFee: hasConfirmedReferral ? cf.referralFee : undefined,
+    referralConfirmed: hasConfirmedReferral ? true : undefined,
+    referralRate: hasConfirmedReferral ? undefined : referralRate,
     shipMethod,
-    // FBA配送代行手数料は設定/Keepa由来＝サイズ/重量が確定でないので推定。
-    fbaFee: isFBA ? { value: fbaFeeVal, estimated: true } : undefined,
+    // FBA配送代行手数料：SP-API実額(estimated:false)＞Keepa/設定の推定。
+    fbaFee: isFBA
+      ? hasConfirmedFba
+        ? { value: cf.fbaFee, estimated: false }
+        : { value: fbaFeeVal, estimated: true }
+      : undefined,
+    fbaConfirmed: isFBA && hasConfirmedFba ? true : undefined,
     // 自己発送のお客様配送料は設定値を使用（確定扱い＝ユーザーが入れた実費）。
     outboundShipping: isFBA ? undefined : settings.selfShipFee,
     // 仕入送料・納品送料・ポイントはまだ取得経路が無い＝UNKNOWN（0で握りつぶさない）。
@@ -597,7 +610,7 @@ function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees
 
 // 巡回・判定で使う総合ジャッジ。既存の戻り値 {ok, profit, rate, fees} は互換維持し、
 // 利益の確からしさ(profitClass 等)を追加で返す。計算は calculateProfit に一本化。
-export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees) {
+export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees, confirmedFees) {
   const s = await feeSettings();
   const input = buildProfitInput({
     salePrice: amazonPrice,
@@ -605,6 +618,7 @@ export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees
     shipMethod: task.ship_method,
     settings: s,
     keepaFees, // Keepa由来の手数料推定（あれば優先・無ければ設定値）
+    confirmedFees, // SP-API由来の実額（あれば最優先で確定扱い）
   });
   const p = calculateProfit(input);
 

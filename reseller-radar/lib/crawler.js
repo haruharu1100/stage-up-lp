@@ -6,6 +6,103 @@ import { normalizePlan, dealLimit } from "./plans.js";
 import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
 import { extractProductIdentifiers } from "./identifiers.mjs";
 import { classifyRestrictedFood } from "./category-filter.mjs";
+import { shouldSkipAsDuplicate } from "./offer-dedup.mjs";
+import { stripInstallment } from "./price-clean.mjs";
+import { isCatalogHistoryEnabled, recordOfferObservation } from "./product-catalog.mjs";
+import { planExploration, dropSoldOutFindings } from "./explore-routes.mjs";
+import { ensureAbTestStarted } from "./ab-test.mjs";
+import { getConfirmedFees } from "./spapi-fees.mjs";
+import { createSearchBudget, shouldStop, recordTaskDone } from "./search-budget.mjs";
+import {
+  createRunMetrics,
+  addDrop,
+  addGateReasons,
+  estimateKeepaTokensUsed,
+  DROP_REASON,
+} from "./run-metrics.mjs";
+
+// 実効の利益ポリシー（§8.1「閾値は黙って変えない」に従い“明文化のみ”）。
+// ★重要：巡回の表示ゲートは gate.mjs の PROFIT_CONFIG（利益1500円/率10%/ROI15%）で
+//   判定しており、tasks表の amount_min/rate_min 等は現状“表示には使われていない”。
+//   この事実を計測にも刻んで、後から「どの基準で選ばれた結果か」を追えるようにする。
+const RESOLVED_PROFIT_POLICY = "PROFIT_CONFIG:min1500/rate10/roi15";
+
+// Keepa残トークンを読む（/token は無料＝トークンを消費しない）。失敗時は null。
+// 巡回1回の実消費（概算）を計測するためだけに使う。取得不可でも巡回は止めない。
+async function keepaTokensLeft() {
+  try {
+    const key = ((await getSetting("keepa_key")) || process.env.KEEPA_KEY || "").trim();
+    if (!key) return null;
+    const r = await fetch("https://api.keepa.com/token?key=" + encodeURIComponent(key));
+    const d = await r.json();
+    return {
+      left: typeof d.tokensLeft === "number" ? d.tokensLeft : null,
+      rate: typeof d.refillRate === "number" ? d.refillRate : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// 計測(metrics)を crawl_run_metrics に1行だけ書く。失敗しても巡回結果に影響させない。
+async function saveRunMetrics(taskId, supplierName, metrics, timing, tokens) {
+  try {
+    const usedEst = estimateKeepaTokensUsed(
+      tokens.before,
+      tokens.after,
+      tokens.rate,
+      timing.durationMs
+    );
+    // Phase6：この巡回がどのエンジン（new=常駐ワーカー経路 / old=旧経路）で走ったかを刻む。
+    //   後から新旧を公平に比較（7日A/B）するための素データ。既定は "new"。
+    const engineMode =
+      ((await getSetting("search_engine_mode")) || "new").toLowerCase() === "old"
+        ? "old"
+        : "new";
+    await run(
+      `INSERT INTO crawl_run_metrics
+        (task_id, supplier_name, started_at, duration_ms, extracted, candidates,
+         looked_up, matched, identified, saved, notified,
+         drop_lookup_error, drop_no_match, drop_not_new, drop_no_saleprice,
+         drop_excluded, drop_low_sales, drop_dup_asin,
+         keepa_tokens_before, keepa_tokens_after, keepa_refill_rate, keepa_tokens_used_est,
+         timed_out, resolved_policy, gate_reason_counts, engine_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        taskId,
+        supplierName || null,
+        timing.startedIso,
+        timing.durationMs,
+        metrics.extracted,
+        metrics.candidates,
+        metrics.lookedUp,
+        metrics.matched,
+        metrics.identified,
+        metrics.saved,
+        metrics.notified,
+        metrics.drops[DROP_REASON.LOOKUP_ERROR],
+        metrics.drops[DROP_REASON.NO_MATCH],
+        metrics.drops[DROP_REASON.NOT_NEW],
+        metrics.drops[DROP_REASON.NO_SALEPRICE],
+        metrics.drops[DROP_REASON.EXCLUDED],
+        metrics.drops[DROP_REASON.MONTHLY_SALES_LOW],
+        metrics.drops[DROP_REASON.DUPLICATE_ASIN],
+        tokens.before,
+        tokens.after,
+        tokens.rate,
+        usedEst,
+        metrics.timedOut ? 1 : 0,
+        RESOLVED_PROFIT_POLICY,
+        Object.keys(metrics.gateReasonCounts).length
+          ? JSON.stringify(metrics.gateReasonCounts)
+          : null,
+        engineMode,
+      ]
+    );
+  } catch (_) {
+    // 計測の失敗は巡回本体に影響させない（安全側）。
+  }
+}
 
 // Phase3：利益計算結果(verdict.detail)＋商品一致(match_status)＋値崩れ(price_risk)から
 // A/B/C/EXCLUDED を判定し、row に判定根拠列をセットして gate を返す。
@@ -90,7 +187,8 @@ function sleep(ms) {
 // 数字が無ければ null（＝仕入れ対象外として除外）。
 function pickPrice(text, requireCurrency = false) {
   if (!text) return null;
-  const s = String(text).replace(/,/g, "");
+  // §9監査：分割払い（月々○円×N回 等）を先に除去し、分割月額を仕入れ値と誤認しない。
+  const s = stripInstallment(String(text)).replace(/,/g, "");
   // ¥1980 / ￥1980（半角¥ U+00A5 / 全角￥ U+FFE5）
   const yen = s.match(/[¥￥]\s?(\d{3,7})/);
   if (yen) return parseInt(yen[1], 10);
@@ -590,7 +688,8 @@ function extractRakuten($, url) {
   // 残ったテキストの最初の妥当な金額を“本当の商品価格”として拾う。
   const pick = (t) => {
     if (!t) return null;
-    let s = String(t).replace(/,/g, "");
+    // §9監査：分割払い（月々○円×N回 等）を先に除去してから金額を拾う。
+    let s = stripInstallment(String(t)).replace(/,/g, "");
     s = s
       .replace(/\d+\s*円?\s*OFF/gi, " ")
       .replace(/\d+\s*円?\s*引き?クーポン/g, " ")
@@ -777,15 +876,39 @@ export async function runTask(taskId) {
   let notified = 0;
   const newItems = [];
 
+  // 【計測（§13）】この巡回1回ぶんの数字を集める。findings には触れない追記専用。
+  const metrics = createRunMetrics();
+  metrics.extracted = extracted.length;
+  metrics.candidates = candidates.length;
+  // 【Phase3】追記型カタログの記録可否（機能フラグ）。巡回開始時に1度だけ確認する。
+  const catalogOn = await isCatalogHistoryEnabled();
+  const metricsStartedMs = Date.now();
+  const metricsStartedIso = new Date(metricsStartedMs).toISOString();
+  const tokensBefore = await keepaTokensLeft();
+
   // 【テストプレイ中】プランに関係なく常に「プロ（無制限）」で巡回する。
   // 見つかった利益商品はすべて表示し、途中で打ち切らない。
   // （課金運用を始めるときは normalizePlan(await getSetting("plan")) に戻す）
   const plan = normalizePlan("pro");
   const maxDeals = dealLimit(plan);
   let dealCount = 0;
-  // 同じ商品（同一ASIN）が仕入れ先ページに複数回出てくることがあるため、
-  // 巡回結果に同じ商品を重複表示しないよう、一度出したASINは記録しておく。
-  const seenAsin = new Set();
+  // 同じ商品（同一ASIN）が複数店舗・複数回出てくることがある。
+  // ★従来は「先に見つけたASIN」を残し、後から来た“より安い店舗”を捨てていた（不具合）。
+  //   ここでは商品(ASIN)ごとに「これまでの最安仕入れ値」を保持し、安い候補だけ採用する。
+  //   既存findings（前回巡回ぶんも含む）からも最安値をseedして、安い店舗を取り逃さない。
+  const bestByAsin = new Map();
+  {
+    const seed = await all(
+      "SELECT asin, buy_price FROM findings WHERE task_id = ? AND asin IS NOT NULL",
+      [task.id]
+    );
+    for (const r of seed) {
+      const prev = bestByAsin.get(r.asin);
+      if (prev == null || (r.buy_price != null && Number(r.buy_price) < prev)) {
+        bestByAsin.set(r.asin, r.buy_price != null ? Number(r.buy_price) : null);
+      }
+    }
+  }
 
   const NOTIF_SQL = `INSERT OR IGNORE INTO notifications
       (task_id, supplier_name, product_name, amazon_title, condition, jan, asin, buy_price, amazon_price,
@@ -870,7 +993,10 @@ export async function runTask(taskId) {
         await enrichIdentifiers(it);
       } catch (_) {}
     }
+    // 識別子（JAN/型番）が取れたかを計測（識別子取得率の分子）。
+    if (it.jan || it.model) metrics.identified++;
     let info;
+    metrics.lookedUp++;
     try {
       info = await lookupProduct(it); // JANがあればJAN優先、無ければ商品名で検索
     } catch (e) {
@@ -888,27 +1014,44 @@ export async function runTask(taskId) {
         break;
       }
       errors.push(msg);
+      addDrop(metrics, DROP_REASON.LOOKUP_ERROR);
       await sleep(1100);
       continue;
     }
 
     await sleep(700); // トークン節約（時間内に多く照合できるよう短縮）
 
-    if (!info) continue;
+    if (!info) {
+      addDrop(metrics, DROP_REASON.NO_MATCH);
+      continue;
+    }
 
     // 新品だけを出す方針。中古（または新品と確認できない商品）は除外する。
-    if (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name)) continue;
+    if (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name)) {
+      addDrop(metrics, DROP_REASON.NOT_NEW);
+      continue;
+    }
     // ★利益判定はAmazon本体価格ではなく「保守的販売想定価格」を使う（第4フェーズ実測で統一）。
     //   ＝Marketplace New価格と30日平均の低い方。無ければ自動仕入れ対象外としてスキップ。
     const salePrice = info.conservativeSalePrice;
-    if (!salePrice) continue;
+    if (!salePrice) {
+      addDrop(metrics, DROP_REASON.NO_SALEPRICE);
+      continue;
+    }
     const condLabel = "新品";
     matched++;
+    metrics.matched++;
 
-    const verdict = await judge(task, it.price, salePrice, info.monthlySales, {
-      referralRate: info.keepaReferralRate,
-      fbaFee: info.keepaFbaFee,
-    });
+    // SP-APIが有効なら手数料の実額を取得（未設定/失敗時は null＝従来の推定に自動フォールバック）。
+    const confirmedFees = await getConfirmedFees(info.asin, salePrice, task.ship_method);
+    const verdict = await judge(
+      task,
+      it.price,
+      salePrice,
+      info.monthlySales,
+      { referralRate: info.keepaReferralRate, fbaFee: info.keepaFbaFee },
+      confirmedFees
+    );
 
     // 商品ごとの個別リンクが取れていればそれを使う。
     // 取れていない（＝トップページや一覧URLしか無い）場合は、
@@ -949,12 +1092,23 @@ export async function runTask(taskId) {
     // Phase3：合否ゲート（利益/一致/ストレス/値崩れ）で A/B/C/除外 を判定する。
     const gate = applyGateToRow(row, verdict, info);
     // 赤字・安全マージン未達・ストレス落ちは巡回結果に出さない（EXCLUDED）。
-    if (gate.category === GATE_CATEGORY.EXCLUDED) continue;
+    if (gate.category === GATE_CATEGORY.EXCLUDED) {
+      addDrop(metrics, DROP_REASON.EXCLUDED);
+      addGateReasons(metrics, gate.reasons);
+      continue;
+    }
     // 月間販売数が0（＝ここ最近売れていない）商品は、仕入れても売れ残るので出さない。
-    if (!info.monthlySales || info.monthlySales < 1) continue;
-    // 同じ商品（ASIN）が複数出てきても、巡回結果には1回だけ表示する。
-    if (info.asin && seenAsin.has(info.asin)) continue;
-    if (info.asin) seenAsin.add(info.asin);
+    if (!info.monthlySales || info.monthlySales < 1) {
+      addDrop(metrics, DROP_REASON.MONTHLY_SALES_LOW);
+      continue;
+    }
+    // 同じ商品（ASIN）が複数出ても、巡回結果には「最も安い仕入れ値」の1件だけ残す。
+    // 既にこのASINで同額以上（=安くない）候補を採用済みなら今回はスキップ。
+    if (info.asin && shouldSkipAsDuplicate(bestByAsin.get(info.asin), it.price)) {
+      addDrop(metrics, DROP_REASON.DUPLICATE_ASIN);
+      continue;
+    }
+    if (info.asin) bestByAsin.set(info.asin, it.price);
 
     // 画像を必ず出すため、確実なAmazon画像を最優先で用意する。
     let imageUrl = info.imageUrl || "";
@@ -981,6 +1135,31 @@ export async function runTask(taskId) {
       ]);
     }
     await run(FINDING_SQL, [...rowArgs(row), ...findingTail(row)]);
+    metrics.saved++;
+
+    // 【Phase3・追記型カタログ】商品(ASIN)と店舗オファー(URL)を分離して“履歴を残す”。
+    //   findingsは表示用の最新スナップショット、こちらは消さない時系列。失敗しても巡回は止めない。
+    if (catalogOn) {
+      try {
+        await recordOfferObservation({
+          asin: row.asin,
+          jan: row.jan,
+          title: row.amazon_title,
+          image_url: row.image_url,
+          supplier_name: row.supplier_name,
+          source_url: row.product_url || row.source_url,
+          product_name: row.product_name,
+          condition: row.condition,
+          buy_price: row.buy_price,
+          amazon_price: row.amazon_price,
+          profit: row.profit,
+          monthly_sales: row.monthly_sales,
+          avg_price_90: row.avg_price_90,
+          price_risk_score: row.price_risk_score,
+          in_stock: 1,
+        });
+      } catch (_) {}
+    }
 
     // 通知（メール＝“買っていい”という積極的なお知らせ）は、合否ゲートを通過した
     // 「利益商品(A)／推定利益候補(B)」＝一致確実＋利益/ストレス/値崩れ全通過だけに限定する。
@@ -992,6 +1171,7 @@ export async function runTask(taskId) {
       const result = await run(NOTIF_SQL, rowArgs(row));
       if (result.changes > 0) {
         notified++;
+        metrics.notified++;
         newItems.push(row);
       }
     }
@@ -1004,12 +1184,27 @@ export async function runTask(taskId) {
   }
 
   if (timedOut) {
+    metrics.timedOut = true;
     errors.push(
       "時間制限（60秒）に達したため、途中まで照合して終了しました。ここまでに見つかった利益商品は保存済みです。商品数が多いページは、もう一度「今すぐ巡回」を押すか、より絞り込んだ検索ページのURLをご利用ください。"
     );
   }
 
   await run("UPDATE tasks SET last_run = datetime('now') WHERE id = ?", [task.id]);
+
+  // 【計測（§13）】巡回1回の数字を crawl_run_metrics に1行だけ残す（本番非破壊）。
+  const tokensAfter = await keepaTokensLeft();
+  await saveRunMetrics(
+    task.id,
+    task.supplier_name,
+    metrics,
+    { startedIso: metricsStartedIso, durationMs: Date.now() - metricsStartedMs },
+    {
+      before: tokensBefore ? tokensBefore.left : null,
+      after: tokensAfter ? tokensAfter.left : null,
+      rate: tokensBefore ? tokensBefore.rate : tokensAfter ? tokensAfter.rate : null,
+    }
+  );
 
   if (newItems.length > 0) {
     try {
@@ -1165,12 +1360,20 @@ export async function stepCrawlJob(jobId) {
   let notified = job.notified || 0;
   const errors = safeParse(job.errors_json);
 
-  // 重複ASINの除外は、これまでに保存済みの結果から復元する。
+  // 同一ASINは「最も安い仕入れ値」を残す（先着ではなく最安を採用）。
+  // これまでに保存済みの結果（前回巡回ぶんも含む）から最安値をseedする。
   const existing = await all(
-    "SELECT asin FROM findings WHERE task_id = ?",
+    "SELECT asin, buy_price FROM findings WHERE task_id = ?",
     [job.task_id]
   );
-  const seenAsin = new Set(existing.map((r) => r.asin).filter(Boolean));
+  const bestByAsin = new Map();
+  for (const r of existing) {
+    if (!r.asin) continue;
+    const prev = bestByAsin.get(r.asin);
+    if (prev == null || (r.buy_price != null && Number(r.buy_price) < prev)) {
+      bestByAsin.set(r.asin, r.buy_price != null ? Number(r.buy_price) : null);
+    }
+  }
 
   const startedAt = Date.now();
   const BATCH_BUDGET_MS = 45000;
@@ -1244,10 +1447,16 @@ export async function stepCrawlJob(jobId) {
     const condLabel = "新品";
     matched++;
 
-    const verdict = await judge(task, it.price, salePrice, infoP.monthlySales, {
-      referralRate: infoP.keepaReferralRate,
-      fbaFee: infoP.keepaFbaFee,
-    });
+    // SP-APIが有効なら手数料の実額を取得（未設定/失敗時は null＝従来の推定に自動フォールバック）。
+    const confirmedFeesP = await getConfirmedFees(infoP.asin, salePrice, task.ship_method);
+    const verdict = await judge(
+      task,
+      it.price,
+      salePrice,
+      infoP.monthlySales,
+      { referralRate: infoP.keepaReferralRate, fbaFee: infoP.keepaFbaFee },
+      confirmedFeesP
+    );
     const hasProductLink =
       it.link && it.link !== task.url && it.link !== task.base_url;
     const sourceUrl = hasProductLink
@@ -1287,8 +1496,9 @@ export async function stepCrawlJob(jobId) {
     if (gate.category === GATE_CATEGORY.EXCLUDED) continue;
     // 月間販売数が0（＝ここ最近売れていない）商品は、仕入れても売れ残るので出さない。
     if (!infoP.monthlySales || infoP.monthlySales < 1) continue;
-    if (infoP.asin && seenAsin.has(infoP.asin)) continue;
-    if (infoP.asin) seenAsin.add(infoP.asin);
+    // 同一ASINは「最も安い仕入れ値」の1件だけ残す（安い店舗を捨てない）。
+    if (infoP.asin && shouldSkipAsDuplicate(bestByAsin.get(infoP.asin), it.price)) continue;
+    if (infoP.asin) bestByAsin.set(infoP.asin, it.price);
 
     // 画像を必ず出すため、確実なAmazon画像を最優先で用意する。
     // 仕入れ先の画像は「準備中」等のダミーが混じるので、Amazon画像を先に使う。
@@ -1380,6 +1590,81 @@ function safeParse(s) {
   } catch {
     return [];
   }
+}
+
+// 1ボタン検索の実体：有効なキーワードタスク（実績のある仕入れ先）を順に巡回する。
+// ・検索語や仕入れ先は毎回入力しなくてよい＝登録済みの有効タスクをそのまま使う。
+// ・runTask は findings を1商品ずつ書くので、画面はポーリングで候補を順次表示できる。
+// ・onProgress(after each task) で常駐ワーカーが心拍＋進捗を更新する（ブラウザを閉じても継続）。
+export async function listEnabledSearchTasks() {
+  // 実績のある仕入れ先（楽天=3 / Yahoo=4 / セブン=8 / ヤフオク=13）の有効タスク。
+  // まだ回っていない→最終巡回が古い順で公平に回す（後発タスクの飢餓を防ぐ）。
+  return all(
+    "SELECT id, name, supplier_id FROM tasks WHERE enabled=1 AND supplier_id IN (3,4,8,13) " +
+      "ORDER BY (last_run IS NULL) DESC, last_run ASC, id"
+  );
+}
+
+export async function runEnabledTasksOnce(onProgress, options = {}) {
+  const { skipPaid = true, budgetLimits = {} } = options;
+  const tasks = await listEnabledSearchTasks();
+  const totals = { total: tasks.length, done: 0, extracted: 0, matched: 0, saved: 0, notified: 0 };
+  const summary = [];
+  if (onProgress) await onProgress({ ...totals, phase: "start" });
+
+  // 【Phase6・7日A/B】最初の検索で自動的に比較の開始時刻を刻む（手動不要）。
+  //   失敗しても本流は止めない（比較は付加価値なので安全側で握りつぶす）。
+  try {
+    await ensureAbTestStarted();
+  } catch (_) {}
+
+  // 【Phase5・共有予算】検索1回の合計でトークン/時間/タスク数を管理する。
+  //   各タスク内の上限とは別に、全体でKeepa枯渇や長時間化を止められる安全弁。
+  const budget = createSearchBudget(budgetLimits);
+  let budgetStop = null;
+
+  for (const t of tasks) {
+    // タスクに入る前に共有予算を確認（残トークンはKeepaの無料/token APIで観測）。
+    let tokensLeft;
+    try {
+      const tk = await keepaTokensLeft();
+      tokensLeft = tk ? tk.left : null;
+    } catch (_) {
+      tokensLeft = null;
+    }
+    const chk = shouldStop(budget, { tokensLeft });
+    if (chk.stop) {
+      budgetStop = chk.reason;
+      break; // 予算切れ：ここまでの結果は保存済み（打ち切っても安全）
+    }
+
+    let r;
+    try {
+      r = await runTask(t.id);
+    } catch (e) {
+      r = { extracted: 0, matched: 0, notified: 0, errors: [e.message || String(e)] };
+    }
+    totals.done += 1;
+    recordTaskDone(budget);
+    totals.extracted += Number(r.extracted || 0);
+    totals.matched += Number(r.matched || 0);
+    totals.notified += Number(r.notified || 0);
+    summary.push({ taskId: t.id, name: t.name, ...r });
+    if (onProgress) await onProgress({ ...totals, phase: "task", lastTask: t.name });
+  }
+
+  // 【Phase4・仕上げ】全タスク巡回のあとに:
+  //   ①売切れと分かった候補を掃除（自動脱落）②4経路の新規探索候補を貯める。
+  //   どちらも失敗しても検索は成功扱いにする（探索は“付加価値”で本流を止めない）。
+  let explore = null;
+  try {
+    const cleaned = await dropSoldOutFindings();
+    explore = await planExploration({ cap: 60 });
+    explore.cleaned = cleaned;
+    if (onProgress) await onProgress({ ...totals, phase: "explore", explore });
+  } catch (_) {}
+
+  return { totals, summary, explore, budgetStop };
 }
 
 export async function runAllTasks(options = {}) {

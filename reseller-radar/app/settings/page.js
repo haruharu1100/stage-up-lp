@@ -85,6 +85,75 @@ export default function SettingsPage() {
         </div>
 
         <div className="card">
+          <strong>Amazon手数料の実額取得（SP-API・任意）</strong>
+          <p style={{ color: "#6b7280", fontSize: 13, margin: "6px 0 10px" }}>
+            Amazon公式の見積API（SP-API）に接続すると、いままで「推定（10%・450円）」だった
+            販売手数料・FBA手数料が商品ごとの「実額」になり、利益額の精度が上がります。
+            （満額の「確定（自動仕入れ可）」表示には、別途 仕入送料・納品送料の入力も必要です）
+            未設定・OFFのときは従来どおり推定値で安全に動きます。
+            <br />
+            ※接続にはAmazonセラーセントラルでの開発者登録（LWA認証情報）が必要です。
+          </p>
+          <div className="field">
+            <label>SP-API連携</label>
+            <div className="seg">
+              <button
+                type="button"
+                className={s.feature_spapi_fees === "1" ? "on" : ""}
+                onClick={() => set("feature_spapi_fees", "1")}
+              >
+                有効（実額を使う）
+              </button>
+              <button
+                type="button"
+                className={s.feature_spapi_fees !== "1" ? "on" : ""}
+                onClick={() => set("feature_spapi_fees", "0")}
+              >
+                無効（推定のまま）
+              </button>
+            </div>
+          </div>
+          <div className="grid2">
+            <div className="field">
+              <label>LWA クライアントID（sp_client_id）</label>
+              <input
+                type="text"
+                value={s.sp_client_id || ""}
+                onChange={(e) => set("sp_client_id", e.target.value)}
+                placeholder="amzn1.application-oa2-client...."
+              />
+            </div>
+            <div className="field">
+              <label>LWA クライアントシークレット</label>
+              <input
+                type="password"
+                value={s.sp_client_secret || ""}
+                onChange={(e) => set("sp_client_secret", e.target.value)}
+                placeholder="（保存後は伏字表示）"
+              />
+            </div>
+            <div className="field">
+              <label>リフレッシュトークン（refresh_token）</label>
+              <input
+                type="password"
+                value={s.sp_refresh_token || ""}
+                onChange={(e) => set("sp_refresh_token", e.target.value)}
+                placeholder="Atzr|...."
+              />
+            </div>
+            <div className="field">
+              <label>マーケットプレイス</label>
+              <input
+                type="text"
+                value={s.sp_marketplace || "JP"}
+                onChange={(e) => set("sp_marketplace", e.target.value)}
+                placeholder="JP"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="card">
           <strong>メール通知（SMTP）</strong>
           <div className="field" style={{ marginTop: 12 }}>
             <label>通知先メールアドレス</label>
