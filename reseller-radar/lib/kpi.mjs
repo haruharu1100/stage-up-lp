@@ -21,7 +21,8 @@ export async function computeKpiForDay(day = todayJst()) {
   };
 
   // 取得（正常・失敗・正当な0件・認証/規約待ち）
-  const fetchRows = await all(`SELECT outcome, COUNT(*) AS c FROM source_fetch_log WHERE ${inDay("fetched_at")} GROUP BY outcome`, [day]);
+  // task_count があれば（まとめて記録した行）そのタスク数で数える
+  const fetchRows = await all(`SELECT outcome, SUM(COALESCE(task_count, 1)) AS c FROM source_fetch_log WHERE ${inDay("fetched_at")} GROUP BY outcome`, [day]);
   const fo = Object.fromEntries(fetchRows.map((r) => [r.outcome, Number(r.c)]));
   const waitingKeys = ["WAITING_CREDENTIALS", "TERMS_UNVERIFIED", "PROHIBITED"];
   const fetch_ok = fo.OK || 0;

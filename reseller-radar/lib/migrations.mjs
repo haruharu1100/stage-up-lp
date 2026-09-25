@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const MIGRATIONS = [
   {
@@ -158,6 +158,12 @@ export const MIGRATIONS = [
     name: "2026-09-25 KPI計測の開始時刻",
     sql: [`INSERT OR IGNORE INTO settings (key, value) VALUES ('kpi_started_at', datetime('now'))`],
     columns: [],
+  },
+  {
+    version: 4,
+    name: "2026-09-25 取得できない取得元はタスク数をまとめて1行で記録",
+    sql: [],
+    columns: [["source_fetch_log", "task_count", "INTEGER"]],
   },
 ];
 

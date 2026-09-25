@@ -96,6 +96,8 @@ export function normalizeYahooItem(h) {
     sellerId: (h.seller && h.seller.sellerId) || null,
     jan: h.janCode && /^\d{8}$|^\d{13}$/.test(String(h.janCode)) ? String(h.janCode) : null,
     janSource: h.janCode ? "YAHOO_API_janCode" : null,
+    // 出品者が登録した構造化データのJAN（商品ページのJSON-LD gtin と同等の扱い）
+    janConfidence: h.janCode ? "high" : null,
     inStock: h.inStock == null ? null : Boolean(h.inStock),
     shipping: ship === 2
       ? { status: "KNOWN", amount: 0, source: "Yahoo API shipping.code=2(送料無料)" }

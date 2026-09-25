@@ -19,7 +19,7 @@ export async function GET(req) {
     "SELECT SUM(status='pending') AS pending, MIN(CASE WHEN status='pending' THEN enqueued_at END) AS oldest, COUNT(*) AS total FROM crawl_queue"
   );
   const fetch24h = await all(
-    "SELECT outcome, COUNT(*) AS c FROM source_fetch_log WHERE fetched_at > datetime('now','-24 hours') GROUP BY outcome"
+    "SELECT outcome, SUM(COALESCE(task_count, 1)) AS c FROM source_fetch_log WHERE fetched_at > datetime('now','-24 hours') GROUP BY outcome"
   );
   const kpi = await all("SELECT * FROM kpi_daily ORDER BY day DESC LIMIT 8");
   return NextResponse.json(

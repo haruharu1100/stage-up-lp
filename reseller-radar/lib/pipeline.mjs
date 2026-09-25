@@ -320,16 +320,41 @@ export async function processQueueItem(row, ctx = {}) {
     return { code: msg.includes("429") ? "KEEPA_RATE_LIMIT" : msg.includes("APIキー") ? "KEEPA_KEY_MISSING" : "LOOKUP_ERROR", error: msg.slice(0, 200) };
   }
   if (!info) return { code: "NO_MATCH" };
-  const salePrice = info.conservativeSalePrice;
-  if (!salePrice) return { code: "NO_SALEPRICE" };
-  const confirmedFees = await getConfirmedFees(info.asin, salePrice, task.ship_method || "FBA");
-  const verdict = await judge(task, it.price, salePrice, info.rankDrops30, { referralRate: info.keepaReferralRate, fbaFee: info.keepaFbaFee }, confirmedFees, {
-    fullCosts: true,
-    supplierShipping: it.shipping,
-  });
-  verdict.feeSource = confirmedFees && confirmedFees.confirmed ? "Amazon SP-API 手数料見積" : info.keepaReferralRate != null ? "Keepa推定" : "設定の予備値";
-  const gate = applyGates(it, info, verdict);
-  if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", reasons: gate.reasons };
+  const evaluate = async (cand) => {
+    const sp = cand.conservativeSalePrice;
+    if (!sp) return null;
+    const cf = await getConfirmedFees(cand.asin, sp, task.ship_method || "FBA");
+    const v = await judge(task, it.price, sp, cand.rankDrops30, { referralRate: cand.keepaReferralRate, fbaFee: cand.keepaFbaFee }, cf, {
+      fullCosts: true,
+      supplierShipping: it.shipping,
+    });
+    v.feeSource = cf && cf.confirmed ? "Amazon SP-API 手数料見積" : cand.keepaReferralRate != null ? "Keepa推定" : "設定の予備値";
+    return v;
+  };
+  if (!info.conservativeSalePrice) return { code: "NO_SALEPRICE" };
+  let verdict = await evaluate(info);
+  let gate = applyGates(it, info, verdict);
+  // 名前検索で1つに絞れない（NAME_AMBIGUOUS）ときは、同程度に一致した全候補で採算を確認する。
+  //   どれか1つでも利益条件を満たせば「要確認」で残し（候補ASINを理由に書く）、全部だめなら除外。
+  if (info.matchStatus === "NAME_AMBIGUOUS" && Array.isArray(info.alternatives) && info.alternatives.length) {
+    const tried = [{ info, verdict, gate }];
+    for (const alt of info.alternatives.slice(0, 4)) {
+      const altInfo = { ...alt, matchedBy: "name", matchStatus: "NAME_AMBIGUOUS", matchConflicts: [], productUrl: alt.productUrl };
+      const v = await evaluate(altInfo);
+      if (v) tried.push({ info: altInfo, verdict: v, gate: applyGates(it, altInfo, v) });
+    }
+    const passing = tried.filter((t) => t.gate.category !== GATE_CATEGORY.EXCLUDED).sort((a, b) => (b.verdict.profit || 0) - (a.verdict.profit || 0));
+    const pick = passing[0] || tried[0];
+    info = pick.info;
+    verdict = pick.verdict;
+    gate = pick.gate;
+    if (passing.length) {
+      gate.category = GATE_CATEGORY.MANUAL_REVIEW;
+      gate.isDeal = 0;
+      gate.reasons = [...(gate.reasons || []), `商品が1つに絞れない（候補: ${tried.map((t) => t.info.asin).join(", ")}）。正しいASINを確認してください`];
+    }
+  }
+  if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
   if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY" };
   const saved = await saveFinding(task, it, info, verdict, gate, ctx);
@@ -425,9 +450,28 @@ export async function expireStale() {
 
 export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
   const expired = await expireStale();
-  const tasks = await listCrawlTasks();
+  const allTasks = await listCrawlTasks();
+  // 取得方法が無い取得元（公式APIの認証待ち・規約未確認）は、タスクごとに問い合わせず1行にまとめて記録する。
+  const blocked = {};
+  const tasks = [];
+  for (const t of allTasks) {
+    const a = resolveAccess(t.supplier_id);
+    if (a.method) tasks.push(t);
+    else (blocked[t.supplier_id] ||= { access: a, n: 0 }).n++;
+  }
+  for (const [sid, b] of Object.entries(blocked)) {
+    await run(
+      "INSERT INTO source_fetch_log (task_id, supplier_id, method, outcome, reason, items, new_items, task_count) VALUES (NULL, ?, 'none', ?, ?, 0, 0, ?)",
+      [Number(sid), b.access.status, b.access.reason, b.n]
+    );
+    await run("UPDATE tasks SET last_fetch_outcome = ? WHERE supplier_id = ? AND enabled = 1", [b.access.status, Number(sid)]);
+  }
   const fetchDeadline = budget.startedAt + Math.max(60000, Math.floor(budget.maxMs * fetchShare));
-  const fetchSummary = { tasks: tasks.length, fetched: 0, ok: 0, empty: 0, failed: 0, waiting: 0, newItems: 0, byOutcome: {} };
+  const fetchSummary = { tasks: allTasks.length, fetched: 0, ok: 0, empty: 0, failed: 0, waiting: 0, newItems: 0, byOutcome: {} };
+  for (const b of Object.values(blocked)) {
+    fetchSummary.waiting += b.n;
+    fetchSummary.byOutcome[b.access.status] = (fetchSummary.byOutcome[b.access.status] || 0) + b.n;
+  }
   for (const t of tasks) {
     if (Date.now() >= fetchDeadline) break;
     if (budget.isCanceled && (await budget.isCanceled())) break;

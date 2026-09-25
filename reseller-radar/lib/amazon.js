@@ -461,6 +461,8 @@ export function selectBestCandidate(item, list) {
   }
   return {
     chosen: { ...top.c, _cls: top.cls },
+    // 1つに絞れないとき、同程度に一致した別候補も返す（呼び出し側で全候補の採算を確認する）
+    alternatives: rivals.map((e) => ({ ...e.c })),
     status,
     evaluated: (list || []).length,
     viable: evaluated.length,
@@ -573,6 +575,7 @@ export async function lookupProduct(item) {
     matchReason: sel.reason,
     candidatesEvaluated: sel.evaluated,
     candidatesViable: sel.viable,
+    alternatives: sel.alternatives || [],
   };
 }
 
