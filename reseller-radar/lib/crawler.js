@@ -4,10 +4,10 @@ import { lookupProduct, judge, fetchImageByAsin } from "./amazon.js";
 import { sendNotificationEmail } from "./notify.js";
 import { normalizePlan, dealLimit } from "./plans.js";
 import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
-import { extractProductIdentifiers } from "./identifiers.mjs";
+import { extractProductIdentifiers, extractOfferPrice, crossCheckPrice } from "./identifiers.mjs";
 import { classifyRestrictedFood } from "./category-filter.mjs";
 import { shouldSkipAsDuplicate } from "./offer-dedup.mjs";
-import { stripInstallment } from "./price-clean.mjs";
+import { stripInstallment, stripPromo } from "./price-clean.mjs";
 import { isCatalogHistoryEnabled, recordOfferObservation } from "./product-catalog.mjs";
 import { planExploration, dropSoldOutFindings } from "./explore-routes.mjs";
 import { ensureAbTestStarted } from "./ab-test.mjs";
@@ -130,6 +130,32 @@ function applyGateToRow(row, verdict, info) {
     gate.isDeal = 0;
     gate.reasons = [...(gate.reasons || []), food.reason];
   }
+  // ★二重確認ゲート：AI店長が構造化正価で仕入れ価格を裏取りできていない(UNCONFIRMED)商品は、
+  //   利益商品(A/B)として出さず必ず「要確認(C)」に落とす（誤読を利益商品に出さない安全側）。
+  //   CONFIRMED（二人一致）/ REVISED（店長が正価に補正済み）だけが利益商品になれる。
+  const pcs = row.price_check_status || null;
+  if (
+    (gate.category === GATE_CATEGORY.AUTO_PROFIT ||
+      gate.category === GATE_CATEGORY.ESTIMATED_PROFIT) &&
+    pcs !== "CONFIRMED" &&
+    pcs !== "REVISED"
+  ) {
+    gate.category = GATE_CATEGORY.MANUAL_REVIEW;
+    gate.isDeal = 0;
+    gate.reasons = [
+      ...(gate.reasons || []),
+      pcs === "UNCONFIRMED"
+        ? "仕入れ価格をAI店長が構造化正価で裏取りできず(要確認)"
+        : "仕入れ価格の二重確認が未実施(要確認)",
+    ];
+  } else if (pcs === "REVISED") {
+    gate.reasons = [
+      ...(gate.reasons || []),
+      "AI店長が商品ページの正価に補正して確認",
+    ];
+  } else if (pcs === "CONFIRMED") {
+    gate.reasons = [...(gate.reasons || []), "AI社員とAI店長で仕入れ価格が一致"];
+  }
   const st = detail && detail.stress ? detail.stress : null;
   const d10 = st && Array.isArray(st.priceDrops)
     ? st.priceDrops.find((d) => Math.abs(d.drop - 0.1) < 1e-9) : null;
@@ -188,7 +214,8 @@ function sleep(ms) {
 function pickPrice(text, requireCurrency = false) {
   if (!text) return null;
   // §9監査：分割払い（月々○円×N回 等）を先に除去し、分割月額を仕入れ値と誤認しない。
-  const s = stripInstallment(String(text)).replace(/,/g, "");
+  // さらに販促金額（○円オフ/CP/ポイント還元 等）も除去し、割引額を仕入れ値と誤認しない。
+  const s = stripPromo(stripInstallment(String(text)));
   // ¥1980 / ￥1980（半角¥ U+00A5 / 全角￥ U+FFE5）
   const yen = s.match(/[¥￥]\s?(\d{3,7})/);
   if (yen) return parseInt(yen[1], 10);
@@ -316,6 +343,28 @@ export async function enrichIdentifiers(it) {
   }
   if (ids.brand && ids.brand.value) it.brand = ids.brand.value;
   if (ids.variant) it.variant = ids.variant;
+
+  // ★二重確認（AI社員×AI店長）：AI社員が一覧から読んだ仕入れ価格(it.price)を、
+  //   AI店長が「商品ページの構造化された正価(offers.price 等)」で独立に検算する。
+  //   店長は本文・タイトル・販促バナーを一切見ないので「200円オフ」表示に騙されない。
+  //   - CONFIRMED : 二人一致 → そのまま出せる
+  //   - REVISED   : 食い違い → 店長の構造化正価を採用し、利益はこの値で再計算
+  //   - UNCONFIRMED: 店長が正価を読めず → 裏取り不能（後段ゲートで要確認どまりに落とす）
+  let managerPrice = null;
+  try {
+    managerPrice = extractOfferPrice(html);
+  } catch {
+    managerPrice = null;
+  }
+  const check = crossCheckPrice(it.price, managerPrice);
+  it.priceCheck = check;
+  it.priceCheckStatus = check.status;
+  it.managerPrice = check.manager;
+  // 店長が読めた正価と食い違う場合は、店長の正価を仕入れ価格として採用する
+  // （この後の judge/利益計算は補正後の it.price で走る）。
+  if (check.status === "REVISED" && check.price != null) {
+    it.price = check.price;
+  }
 }
 
 // ★安全措置：楽天由来の型番/SKUは「店舗管理番号(shop:itemcode)」を拾いやすく、
@@ -688,19 +737,10 @@ function extractRakuten($, url) {
   // 残ったテキストの最初の妥当な金額を“本当の商品価格”として拾う。
   const pick = (t) => {
     if (!t) return null;
-    // §9監査：分割払い（月々○円×N回 等）を先に除去してから金額を拾う。
-    let s = stripInstallment(String(t)).replace(/,/g, "");
-    s = s
-      .replace(/\d+\s*円?\s*OFF/gi, " ")
-      .replace(/\d+\s*円?\s*引き?クーポン/g, " ")
-      .replace(/\d+\s*円\s*クーポン/g, " ")
-      .replace(/クーポン/g, " ")
-      .replace(/\d+\s*(ポイント|pt)\b/gi, " ")
-      .replace(/ポイント\s*\d+/g, " ")
-      .replace(/P\s?\d+/g, " ")
-      .replace(/送料\s*\d+/g, " ")
-      .replace(/\d+\s*倍/g, " ")
-      .replace(/\d+(\.\d+)?\s*[%％]/g, " ");
+    // §9監査：分割払い（月々○円×N回 等）と販促金額（○円オフ/CP/ポイント還元 等）を
+    //   先に除去してから金額を拾う。旧実装は英字OFFしか消せず「200円オフ」等を仕入れ値と
+    //   誤認していた（偽の利益＝誤仕入れ危険）。stripPromo で網羅的に除去する。
+    const s = stripPromo(stripInstallment(String(t)));
     const ms = [...s.matchAll(/[¥￥]\s?(\d{3,6})|(\d{3,6})\s?円/g)]
       .map((m) => parseInt(m[1] || m[2], 10))
       .filter((n) => n >= 200);
@@ -1087,6 +1127,7 @@ export async function runTask(taskId) {
           : null,
       avg_price_90: info.avg90 != null ? info.avg90 : null,
       price_risk_score: info.priceRiskScore != null ? info.priceRiskScore : null,
+      price_check_status: it.priceCheckStatus || null,
     };
 
     // Phase3：合否ゲート（利益/一致/ストレス/値崩れ）で A/B/C/除外 を判定する。
@@ -1488,6 +1529,7 @@ export async function stepCrawlJob(jobId) {
           : null,
       avg_price_90: infoP.avg90 != null ? infoP.avg90 : null,
       price_risk_score: infoP.priceRiskScore != null ? infoP.priceRiskScore : null,
+      price_check_status: it.priceCheckStatus || null,
     };
 
     // Phase3：合否ゲート（利益/一致/ストレス/値崩れ）で A/B/C/除外 を判定する。

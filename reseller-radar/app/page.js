@@ -12,6 +12,10 @@ export default function NotificationsPage() {
   const [loading, setLoading] = useState(true);
   const [crawling, setCrawling] = useState(false);
   const [summary, setSummary] = useState(null);
+  // 1ボタン検索（常駐ワーカー経路）の状態。ブラウザを閉じても継続するので、
+  // ページを開くたびに実行中の依頼があれば自動で追従表示する。
+  const [searchRun, setSearchRun] = useState(null);
+  const [searching, setSearching] = useState(false);
 
   async function load(hidden) {
     setLoading(true);
@@ -20,8 +24,67 @@ export default function NotificationsPage() {
     setLoading(false);
   }
 
+  // 実行中の検索依頼を確認し、あれば進捗を追う（＝検索中に候補が順次表示される）。
+  async function pollSearch() {
+    try {
+      const res = await fetch("/api/search");
+      const data = await res.json();
+      setSearchRun(data.run || null);
+      if (data.run && (data.run.status === "queued" || data.run.status === "running")) {
+        setSearching(true);
+        load(showHidden); // 進捗のたびに最新の利益候補を取り込む
+        return true; // まだ動いている
+      }
+      setSearching(false);
+      if (data.run && data.run.status === "done") load(showHidden);
+      return false;
+    } catch (_) {
+      setSearching(false);
+      return false;
+    }
+  }
+
+  // 「利益商品を検索」を1回押す＝依頼を投入して即返る。実処理はMac常駐ワーカー。
+  async function startSearch() {
+    setSearching(true);
+    setSummary(null);
+    try {
+      const res = await fetch("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "ui" }),
+      });
+      if (res.status === 409) {
+        // 機能フラグOFF＝旧経路へフォールバック（従来の全タスク巡回）。
+        setSearching(false);
+        return crawlAll();
+      }
+      const data = await res.json();
+      setSearchRun(data.run || null);
+    } catch (e) {
+      setSearchRun({ status: "error", message: String(e) });
+      setSearching(false);
+    }
+  }
+
   useEffect(() => {
     load(showHidden);
+  }, [showHidden]);
+
+  // 検索の進捗ポーリング（3秒おき）。実行中でなければ静かに止まる。
+  useEffect(() => {
+    let timer = null;
+    let alive = true;
+    const tick = async () => {
+      const running = await pollSearch();
+      if (alive) timer = setTimeout(tick, running ? 3000 : 8000);
+    };
+    tick();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showHidden]);
 
   async function hide(id) {
@@ -62,11 +125,55 @@ export default function NotificationsPage() {
           >
             {showHidden ? "通常表示に戻す" : "非表示分を見る"}
           </button>
-          <button className="btn" onClick={crawlAll} disabled={crawling}>
-            {crawling ? "巡回中…" : "今すぐ全タスクを巡回"}
+          <button className="btn" onClick={startSearch} disabled={searching}>
+            {searching ? "検索中…" : "利益商品を検索"}
+          </button>
+          <button className="btn secondary small" onClick={crawlAll} disabled={crawling}>
+            {crawling ? "巡回中…" : "今すぐ全タスクを巡回（旧）"}
           </button>
         </div>
       </div>
+
+      {searchRun && (searchRun.status === "queued" || searchRun.status === "running") && (
+        <div className="card" style={{ borderLeft: "4px solid #1a56db" }}>
+          <strong>検索中…</strong>
+          <div style={{ fontSize: 13, color: "#55617a", margin: "4px 0" }}>
+            {searchRun.message || "Mac常駐ワーカーが検索を進めています。ブラウザを閉じても継続します。"}
+          </div>
+          {searchRun.percent != null && (
+            <div
+              style={{
+                height: 8,
+                borderRadius: 6,
+                background: "#e8eefb",
+                overflow: "hidden",
+                margin: "6px 0",
+              }}
+            >
+              <div
+                style={{
+                  width: `${searchRun.percent}%`,
+                  height: "100%",
+                  background: "#1a56db",
+                  transition: "width .4s",
+                }}
+              />
+            </div>
+          )}
+          <div style={{ fontSize: 12, color: "#98a2b3" }} className="mono">
+            巡回 {searchRun.doneTasks || 0}/{searchRun.totalTasks || 0} ・ 照合 {searchRun.matched || 0} ・ 通知 {searchRun.notified || 0}
+          </div>
+        </div>
+      )}
+
+      {searchRun && searchRun.status === "done" && (
+        <div className="card" style={{ borderLeft: "4px solid #1a7f37" }}>
+          <strong>検索完了</strong>
+          <div style={{ fontSize: 13, color: "#55617a", marginTop: 4 }}>
+            {searchRun.message || "検索が完了しました。"}
+          </div>
+        </div>
+      )}
 
       {summary && (
         <div className="card">

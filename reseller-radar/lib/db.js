@@ -199,6 +199,140 @@ async function init() {
 
     CREATE UNIQUE INDEX IF NOT EXISTS ux_candidate_source_url
       ON candidate_source_url(url);
+
+    -- 巡回1回ぶんの「計測」（仕様書Ver3.0 §13：まず計測を追加）。
+    -- 効果を語る前の土台。抽出/照合/識別子取得率/重複率/脱落理由/トークン概算を毎回残す。
+    -- 既存の巡回結果(findings)には一切触らない“追記専用”の別表なので本番非破壊。
+    CREATE TABLE IF NOT EXISTS crawl_run_metrics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER,
+      supplier_name TEXT,
+      started_at TEXT,
+      finished_at TEXT DEFAULT (datetime('now')),
+      duration_ms INTEGER,
+      extracted INTEGER DEFAULT 0,
+      candidates INTEGER DEFAULT 0,
+      looked_up INTEGER DEFAULT 0,
+      matched INTEGER DEFAULT 0,
+      identified INTEGER DEFAULT 0,
+      saved INTEGER DEFAULT 0,
+      notified INTEGER DEFAULT 0,
+      drop_lookup_error INTEGER DEFAULT 0,
+      drop_no_match INTEGER DEFAULT 0,
+      drop_not_new INTEGER DEFAULT 0,
+      drop_no_saleprice INTEGER DEFAULT 0,
+      drop_excluded INTEGER DEFAULT 0,
+      drop_low_sales INTEGER DEFAULT 0,
+      drop_dup_asin INTEGER DEFAULT 0,
+      keepa_tokens_before INTEGER,
+      keepa_tokens_after INTEGER,
+      keepa_refill_rate INTEGER,
+      keepa_tokens_used_est INTEGER,
+      timed_out INTEGER DEFAULT 0,
+      resolved_policy TEXT,
+      gate_reason_counts TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_crawl_run_metrics_task
+      ON crawl_run_metrics(task_id, created_at);
+
+    -- 「1ボタン検索」の依頼キュー（Ver3.0 §11）。ブラウザを閉じても
+    -- Mac常駐ワーカーが継続実行できるよう、依頼と進捗をここに保存する。
+    -- lease_expires_at/heartbeat_at で二重実行の排他と障害復帰（再開）を担う。
+    -- 既存の findings/tasks には触れない“追記専用”の別表なので本番非破壊。
+    CREATE TABLE IF NOT EXISTS search_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      status TEXT DEFAULT 'queued',      -- queued/running/done/error/canceled
+      mode TEXT DEFAULT 'new',           -- 機能フラグ：new=常駐ワーカー / old=旧経路
+      source TEXT,                       -- 誰が投入したか（ui/cron/manual）
+      idempotency_key TEXT,              -- 二重投入防止キー（分粒度）
+      lease_owner TEXT,                  -- 取得したワーカーID
+      lease_expires_at TEXT,             -- リース期限（過ぎたら別ワーカーが再開可）
+      heartbeat_at TEXT,                 -- 最終心拍
+      total_tasks INTEGER DEFAULT 0,
+      done_tasks INTEGER DEFAULT 0,
+      extracted INTEGER DEFAULT 0,
+      matched INTEGER DEFAULT 0,
+      saved INTEGER DEFAULT 0,
+      notified INTEGER DEFAULT 0,
+      message TEXT,
+      errors_json TEXT DEFAULT '[]',
+      created_at TEXT DEFAULT (datetime('now')),
+      started_at TEXT,
+      finished_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_search_runs_status
+      ON search_runs(status, created_at);
+    CREATE INDEX IF NOT EXISTS ix_search_runs_idem
+      ON search_runs(idempotency_key);
+
+    -- 「商品」と「店舗オファー」の分離（Ver3.0 §12）。
+    --   products        … 商品そのもの（Amazon側の同一物＝ASIN基準）。相場や需要は商品に紐づく。
+    --   source_offers   … その商品を「どの店がいくらで売っているか」。同一商品を複数店が持つ。
+    --   offer_observations … 価格・在庫・利益の時系列を“追記のみ”で残す（消さない＝値動きが見える）。
+    -- これにより「複数店の最安値比較」「商品の相場履歴」「店ごとの値動き」を別々に扱える。
+    -- 既存 findings/notifications には一切触れない“追記専用”の別系統なので本番非破壊。
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      asin TEXT,
+      jan TEXT,
+      title TEXT,                       -- Amazon商品名（照合相手の正式名）
+      image_url TEXT,
+      last_amazon_price INTEGER,        -- 最後に観測したAmazon価格
+      last_avg_price_90 INTEGER,        -- 90日平均相場（取れなければNULL）
+      last_monthly_sales INTEGER,       -- 直近の月間販売数
+      last_price_risk_score INTEGER,    -- 値崩れリスク（0〜）
+      offer_count INTEGER DEFAULT 0,    -- この商品を扱う店舗オファー数
+      best_offer_price INTEGER,         -- 現時点の最安仕入れ値（全店横断）
+      best_offer_supplier TEXT,         -- その最安店の名前
+      best_offer_url TEXT,              -- その最安店のURL
+      first_seen_at TEXT DEFAULT (datetime('now')),
+      last_seen_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_products_asin ON products(asin);
+    CREATE INDEX IF NOT EXISTS ix_products_jan ON products(jan);
+
+    CREATE TABLE IF NOT EXISTS source_offers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER,               -- products.id への参照
+      asin TEXT,                        -- 検索の便宜のため商品ASINも持つ
+      supplier_name TEXT,
+      source_url TEXT NOT NULL,         -- 店の商品ページ（オファーの一意キー）
+      product_name TEXT,                -- 店側の商品名
+      condition TEXT,                   -- 新品/中古
+      last_price INTEGER,               -- 最後に観測した仕入れ値
+      last_profit INTEGER,              -- 最後に観測した利益
+      last_roi REAL,
+      last_in_stock INTEGER DEFAULT 1,  -- 1=在庫あり / 0=在庫なし(売切れ)
+      observation_count INTEGER DEFAULT 0,
+      first_seen_at TEXT DEFAULT (datetime('now')),
+      last_seen_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_source_offers_url ON source_offers(source_url);
+    CREATE INDEX IF NOT EXISTS ix_source_offers_asin ON source_offers(asin);
+    CREATE INDEX IF NOT EXISTS ix_source_offers_product ON source_offers(product_id);
+
+    CREATE TABLE IF NOT EXISTS offer_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      offer_id INTEGER,                 -- source_offers.id
+      product_id INTEGER,               -- products.id
+      asin TEXT,
+      supplier_name TEXT,
+      source_url TEXT,
+      buy_price INTEGER,                -- そのときの仕入れ値
+      amazon_price INTEGER,             -- そのときのAmazon価格
+      profit INTEGER,
+      roi REAL,
+      in_stock INTEGER DEFAULT 1,
+      observed_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_offer_obs_offer ON offer_observations(offer_id, observed_at);
+    CREATE INDEX IF NOT EXISTS ix_offer_obs_asin ON offer_observations(asin, observed_at);
   `);
 
   // 既存DBに後から列を足す（新規DBは上のCREATEに無いので個別に追加）。
@@ -240,6 +374,10 @@ async function init() {
   await addColumnIfMissing("findings", "avg30_new", "INTEGER");
   await addColumnIfMissing("findings", "gate_reasons", "TEXT");
 
+  // Phase6（7日A/B比較）：各巡回がどのエンジン（new=常駐ワーカー / old=旧経路）で
+  //   走ったかを計測に刻む。新旧の効果を後から公平に比較するための土台。
+  await addColumnIfMissing("crawl_run_metrics", "engine_mode", "TEXT");
+
   await seedSettings();
   await seedSuppliers();
   await renameSuppliers();
@@ -279,6 +417,9 @@ async function seedSettings() {
     self_ship_fee: "300",
     cron_hour: "8",
     plan: "pro", // テストプレイ中は常にプロ（無制限）
+    feature_oneclick_search: "1", // 1ボタン検索(常駐ワーカー)を有効（"0"で旧経路へ戻せる）
+    search_engine_mode: "new", // new=常駐ワーカー / old=旧バッチ経路
+    feature_catalog_history: "1", // 商品/店舗オファーの追記型カタログを記録（"0"で停止）
   };
   const stmts = Object.entries(defaults).map(([key, value]) => ({
     sql: "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",

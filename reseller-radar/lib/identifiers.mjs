@@ -321,3 +321,120 @@ export function hasJanConflict(janCands) {
   const distinct = new Set((janCands || []).map((c) => c.value));
   return distinct.size > 1;
 }
+
+// ───────────────────────────────────────────────────────────
+// AI店長の「正価読み」：構造化データ(offers.price 等)からだけ価格を読む。
+//
+// 目的（ユーザー指示：必ず全部2重で確認する / AI店長とAI社員の2人で確認）：
+//   AI社員 = 一覧カードの本文から拾った仕入れ価格（it.price。販促除去済みだが本文由来）。
+//   AI店長 = 商品ページの「構造化された正価」だけを独立に読む。
+//     → 本文・タイトル・販促バナーは一切見ない。だから「200円オフ」表示に
+//        二度と騙されない（社員が万一騙されても店長が別ソースで気づける）。
+//
+// 拾う場所（信頼できる構造化データのみ）：
+//   1. JSON-LD offers.price / lowPrice / highPrice
+//   2. microdata [itemprop=price] の content / text
+//   3. meta[itemprop=price] / meta[property=product:price:amount] / og:price:amount
+//
+// 返り値：正価の整数（円）または null。複数あれば「最も安い妥当値」を採る
+//   （販売の主価格は通常いちばん安いofferなので、過大な値を仕入れ値と誤認しない）。
+//   値をでっち上げない。読めなければ null（＝店長は確認できなかった）。
+// ───────────────────────────────────────────────────────────
+function toPriceInt(raw) {
+  if (raw == null) return null;
+  // "39,800円" "¥39800" "39800.00" いずれも数値部分だけ取る
+  const s = String(raw).replace(/[,\s円¥￥]/g, "");
+  const m = s.match(/-?\d+(?:\.\d+)?/);
+  if (!m) return null;
+  const n = Math.round(parseFloat(m[0]));
+  // 200円未満や非現実値は正価とみなさない（送料・端数・誤読の除去）
+  if (!isFinite(n) || n < 200 || n > 99999999) return null;
+  return n;
+}
+
+export function extractOfferPrice(html) {
+  const prices = [];
+  let $ = null;
+  try {
+    $ = cheerio.load(html || "");
+  } catch {
+    $ = null;
+  }
+  if (!$) return null;
+
+  // 1. JSON-LD offers.price / lowPrice / highPrice
+  for (const node of collectJsonLd($)) {
+    const offers = [].concat(node.offers || []);
+    for (const of of offers) {
+      if (!of || typeof of !== "object") continue;
+      for (const k of ["price", "lowPrice", "highPrice"]) {
+        const v = toPriceInt(of[k]);
+        if (v != null) prices.push(v);
+      }
+      // PriceSpecification 入れ子
+      const spec = of.priceSpecification;
+      if (spec && typeof spec === "object") {
+        for (const sp of [].concat(spec)) {
+          const v = toPriceInt(sp && sp.price);
+          if (v != null) prices.push(v);
+        }
+      }
+    }
+    // 商品ノード直下に price を置く実装もある
+    const direct = toPriceInt(node.price);
+    if (direct != null && node.offers == null) prices.push(direct);
+  }
+
+  // 2. microdata [itemprop=price]
+  $('[itemprop="price"]').each((_, el) => {
+    const c = $(el).attr("content") || $(el).text();
+    const v = toPriceInt(c);
+    if (v != null) prices.push(v);
+  });
+
+  // 3. meta[itemprop=price] / product:price:amount / og:price:amount
+  $('meta[itemprop="price"], meta[property], meta[name]').each((_, el) => {
+    const key = String(
+      $(el).attr("itemprop") || $(el).attr("property") || $(el).attr("name") || "",
+    ).toLowerCase();
+    if (!/(^price$|product:price:amount|og:price:amount)/.test(key)) return;
+    const v = toPriceInt($(el).attr("content"));
+    if (v != null) prices.push(v);
+  });
+
+  if (!prices.length) return null;
+  // 主価格＝最安の妥当値（過大な参考価格や合計を仕入れ値と誤認しない）
+  return Math.min(...prices);
+}
+
+// ───────────────────────────────────────────────────────────
+// 二重確認ゲート：AI社員(一覧価格) と AI店長(構造化正価) を突き合わせる。
+//   employeePrice … it.price（一覧カード由来。販促除去済み）
+//   managerPrice  … extractOfferPrice() の構造化正価（無ければ null）
+//
+// 判定：
+//   CONFIRMED  … 二人の読みが許容差内で一致（両者OK）。安心して利益商品に出せる。
+//   REVISED    … 食い違うが店長は構造化正価を読めた → 店長の正価を採用し、
+//                利益は正価で再計算する（社員の誤読を店長が直す）。
+//   UNCONFIRMED… 店長が正価を読めなかった（構造化データ無し/取得失敗）。
+//                裏取り不能 → 利益商品にはしない（要確認どまり）。
+//
+// 許容差：±2% かつ ±50円 のどちらか広い方までは「一致」とみなす（端数・送料込み差）。
+// ───────────────────────────────────────────────────────────
+export function crossCheckPrice(employeePrice, managerPrice) {
+  const emp = Number(employeePrice) || 0;
+  const mgr = Number(managerPrice) || 0;
+  if (mgr <= 0) {
+    return { status: "UNCONFIRMED", price: emp > 0 ? emp : null, employee: emp || null, manager: null };
+  }
+  if (emp <= 0) {
+    // 社員が読めていない → 店長の正価を採用
+    return { status: "REVISED", price: mgr, employee: null, manager: mgr };
+  }
+  const tol = Math.max(50, Math.round(mgr * 0.02));
+  if (Math.abs(emp - mgr) <= tol) {
+    return { status: "CONFIRMED", price: emp, employee: emp, manager: mgr };
+  }
+  // 食い違い → 構造化正価(店長)を正とし、利益はこの値で再計算させる
+  return { status: "REVISED", price: mgr, employee: emp, manager: mgr };
+}

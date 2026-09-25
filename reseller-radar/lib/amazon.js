@@ -456,14 +456,34 @@ export async function lookupProduct(item) {
       if (jm.status === "JAN_CONFLICT") {
         return null; // 別商品/別ASINを掴んでいる強い証拠。候補から外す。
       }
+      // ★価格誤読対策（最終ゲート）：JAN一致でも「売値が仕入値の5倍超」は正規商品では
+      //   起こらず、仕入値をクーポン等の販促金額と読み違えた疑いが濃い（実事故：JBLを
+      //   「200円オフ」で仕入¥200と誤読し倍率152倍の偽利益を表示）。JANの同一性は信頼して
+      //   削除はせず、自動利益から降ろして「要確認(PRICE_ANOMALY_REVIEW)」へ落とす。
+      let janMatchedBy = jm.autoEligible ? "jan" : "name";
+      let janMatchStatus = jm.status;
+      const janConflicts = [];
+      const janBuy = Number(item && item.price) || 0;
+      const janAmz =
+        byJan.conservativeSalePrice != null
+          ? byJan.conservativeSalePrice
+          : byJan.priceNew != null
+          ? byJan.priceNew
+          : byJan.price;
+      const janSanity = priceRatioSanity({ buyPrice: janBuy, salePrice: janAmz, verified: "jan" });
+      if (!janSanity.ok && janSanity.action === "downgrade") {
+        janMatchedBy = "name"; // 自動通知/自動仕入れ対象から降格
+        janMatchStatus = "PRICE_ANOMALY_REVIEW";
+        janConflicts.push("priceRatio");
+      }
       return {
         ...byJan,
-        matchedBy: jm.autoEligible ? "jan" : "name", // 自動対象外は通知ゲートに乗せない
-        matchStatus: jm.status,
+        matchedBy: janMatchedBy,
+        matchStatus: janMatchStatus,
         productIdentityVerified: jm.productIdentityVerified,
         asinSelectionVerified: jm.asinSelectionVerified,
         matchScore: jm.status === "JAN_VERIFIED" ? 100 : jm.status === "JAN_VERIFIED_ASIN_REVIEW" ? 70 : 50,
-        matchConflicts: [],
+        matchConflicts: janConflicts,
       };
     }
   }

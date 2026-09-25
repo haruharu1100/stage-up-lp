@@ -780,25 +780,38 @@ function mkJan(status, productIdentityVerified, asinSelectionVerified, reason) {
   };
 }
 
-// ── ありえない高利益＝誤マッチ検知（Precision最優先の最終ゲート）──────────────
-// 安い汎用品を高いブランド品/別エディションと取り違えると、売価が仕入値の何倍にもなる。
-// JANで同一性が確証できていない照合（名前/型番のみ）で売価が仕入値の上限倍率を超えたら、
+// ── ありえない高利益＝誤マッチ／価格誤読 検知（Precision最優先の最終ゲート）──────
+// 安い汎用品を高いブランド品/別エディションと取り違える（誤マッチ）、あるいは仕入値を
+// クーポン等の販促金額と読み違える（価格誤読）と、売価が仕入値の何倍にもなる。
+// 売価が仕入値の上限倍率を超えたら：
 //   ・name（名前のみ）  → reject（候補から除外＝そもそも出さない）
 //   ・model（型番一致）  → downgrade（結果一覧には残すが自動通知/自動仕入れ対象から外す）
-// にする。JAN一致は同一性の裏付けが強いので比率では弾かない（正規の高額商品を守る）。
+//   ・jan（JAN一致）     → downgrade（同一性は信頼するが、この倍率は価格データ誤りの疑いが
+//                          濃いので自動利益にはせず「要確認」へ落とす。削除はしない）
+// ※【設計変更 2026-09-21】従来 JAN は「どれだけ倍率が高くても keep」だった。だが実データで
+//   「200円オフ」等の販促金額を仕入値¥200と誤読し、JAN一致のまま倍率152倍の“偽の利益”を
+//   表示する事故が発生。正規の高額商品は倍率が低い(≒1.1〜1.5倍)ため、5倍超という倍率は
+//   価格データ誤りでしか起きない。よって JAN も倍率上限を設け、ただし reject ではなく
+//   downgrade（一覧には残し人間が最終確認）とし、正規商品を守りつつ偽利益を止める。
 // ※閾値は「同一商品でここまで価格差が出るのは異常」という経験則。定数として明示し、
 //   テストで固定する（黙ってマジックナンバーをコードに埋めない）。
-export const SUSPICIOUS_RATIO = { name: 3, model: 8 };
+export const SUSPICIOUS_RATIO = { name: 3, model: 8, jan: 5 };
 
 export function priceRatioSanity({ buyPrice, salePrice, verified }) {
   const buy = Number(buyPrice) || 0;
   const sale = Number(salePrice) || 0;
   if (buy <= 0 || sale <= 0) return { ok: true, ratio: null, action: "keep" };
   const ratio = sale / buy;
-  if (verified === "jan") return { ok: true, ratio, action: "keep" };
-  const cap = verified === "model" ? SUSPICIOUS_RATIO.model : SUSPICIOUS_RATIO.name;
+  const cap =
+    verified === "jan"
+      ? SUSPICIOUS_RATIO.jan
+      : verified === "model"
+      ? SUSPICIOUS_RATIO.model
+      : SUSPICIOUS_RATIO.name;
   if (ratio > cap) {
-    return { ok: false, ratio, action: verified === "model" ? "downgrade" : "reject" };
+    // name のみ reject（誤商品の疑い＝出さない）。jan/model は同一性の裏付けがあるので
+    // downgrade（一覧には残すが自動通知/自動仕入れ対象から外す＝要手動確認）。
+    return { ok: false, ratio, action: verified === "name" ? "reject" : "downgrade" };
   }
   return { ok: true, ratio, action: "keep" };
 }

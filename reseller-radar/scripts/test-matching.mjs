@@ -645,10 +645,25 @@ test("型番照合＋倍率が8倍以内 → keep（正常な型番一致は通�
   assert.equal(r.action, "keep");
 });
 
-test("JAN照合はどれだけ倍率が高くても keep（裏取り済みは信頼する）", () => {
-  const r = priceRatioSanity({ buyPrice: 300, salePrice: 9000, verified: "jan" });
+test("JAN照合＋正常な倍率（5倍以内）→ keep（正規の高額商品は倍率が低いので守られる）", () => {
+  const r = priceRatioSanity({ buyPrice: 3000, salePrice: 12000, verified: "jan" });
   assert.equal(r.ok, true);
   assert.equal(r.action, "keep");
+});
+
+// 【設計変更 2026-09-21】従来 JAN は倍率無制限 keep だったが、「200円オフ」等の販促金額を
+// 仕入値と誤読して倍率152倍の偽利益を出す事故が発生。JAN も5倍超は価格誤読の疑いとして
+// downgrade（削除はせず要確認へ）。同一性は信頼するので reject にはしない。
+test("JAN照合＋売値が仕入の5倍超 → downgrade（価格誤読の疑い＝要確認へ／削除はしない）", () => {
+  const r = priceRatioSanity({ buyPrice: 300, salePrice: 9000, verified: "jan" });
+  assert.equal(r.ok, false);
+  assert.equal(r.action, "downgrade");
+});
+
+test("JAN照合の実事故：¥200(200円オフ誤読)×Amazon¥30452 → downgrade", () => {
+  const r = priceRatioSanity({ buyPrice: 200, salePrice: 30452, verified: "jan" });
+  assert.equal(r.ok, false);
+  assert.equal(r.action, "downgrade");
 });
 
 test("仕入値/売値が0や不明のときは keep（誤った除外をしない）", () => {
@@ -657,12 +672,15 @@ test("仕入値/売値が0や不明のときは keep（誤った除外をしな�
   assert.equal(priceRatioSanity({ buyPrice: null, salePrice: null, verified: "model" }).action, "keep");
 });
 
-test("しきい値は name=3 / model=8（設定値の回帰防止）", () => {
+test("しきい値は name=3 / model=8 / jan=5（設定値の回帰防止）", () => {
   assert.equal(SUSPICIOUS_RATIO.name, 3);
   assert.equal(SUSPICIOUS_RATIO.model, 8);
-  // 境界値：ちょうど3倍・8倍は許容、少しでも超えたらNG
+  assert.equal(SUSPICIOUS_RATIO.jan, 5);
+  // 境界値：ちょうど3倍・8倍・5倍は許容、少しでも超えたらNG
   assert.equal(priceRatioSanity({ buyPrice: 1000, salePrice: 3000, verified: "name" }).ok, true);
   assert.equal(priceRatioSanity({ buyPrice: 1000, salePrice: 3001, verified: "name" }).ok, false);
   assert.equal(priceRatioSanity({ buyPrice: 1000, salePrice: 8000, verified: "model" }).ok, true);
   assert.equal(priceRatioSanity({ buyPrice: 1000, salePrice: 8001, verified: "model" }).ok, false);
+  assert.equal(priceRatioSanity({ buyPrice: 1000, salePrice: 5000, verified: "jan" }).ok, true);
+  assert.equal(priceRatioSanity({ buyPrice: 1000, salePrice: 5001, verified: "jan" }).ok, false);
 });
