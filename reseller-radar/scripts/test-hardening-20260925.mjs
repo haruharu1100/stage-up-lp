@@ -213,3 +213,14 @@ test("並行処理: 件数の予算を超えて取り出さない・中断した
   assert.equal(r2.processed, 3, "中断した p5 も再開して処理する");
   assert.equal((await db.get("SELECT COUNT(*) c FROM crawl_queue WHERE status='done'")).c, 5);
 });
+
+test("取り出し順: JANありを優先しつつ、JANなしも毎回最低1件は進める", async () => {
+  const db = await import("../lib/db.js");
+  const { processQueue, createBudget } = await import("../lib/pipeline.mjs");
+  await db.run("DELETE FROM crawl_queue");
+  const add = (k, jan, min) => db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, enqueued_at) VALUES (?, 1, 3, 'x', ?, 1000, 'pending', datetime('now', ?))", [k, JSON.stringify({ offerKey: k, name: k, price: 1000, inStock: false, jan }), `-${min} minutes`]);
+  await add("old-nojan-1", null, 50); await add("old-nojan-2", null, 40); await add("new-jan-1", "4901234567894", 5); await add("new-jan-2", "4901234567895", 4);
+  await processQueue(createBudget({ maxMs: 60000, maxItems: 3, tokenFloor: 0 }));
+  const done = (await db.all("SELECT offer_key FROM crawl_queue WHERE status='done' ORDER BY offer_key")).map((r) => r.offer_key);
+  assert.deepEqual(done, ["new-jan-1", "new-jan-2", "old-nojan-1"]);
+});

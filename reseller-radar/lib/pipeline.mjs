@@ -382,8 +382,23 @@ export async function processQueueItem(row, ctx = {}) {
 //   30分後に 'pending' へ戻して再開する。
 const CONCURRENCY = Math.max(1, Math.min(6, parseInt(process.env.CRAWL_CONCURRENCY || "3", 10) || 3));
 
+// 取り出す順番（2026-09-25）: JANがある商品はKeepa照合が1トークン、JANがない商品は名前検索で10トークン。
+//   同じKeepa残量でより多く照合するため、枠の約2/3をJANありの古い順、残り（最低1件）をJANなしの古い順に割り当てる
+//   （JANなしが後回しになり続けないように、毎回必ず1件は進める）。
 async function claimBatch(n) {
-  const rows = await all("SELECT * FROM crawl_queue WHERE status = 'pending' ORDER BY enqueued_at ASC, id ASC LIMIT ?", [n]);
+  const withJan = Math.max(0, n - Math.max(1, Math.round(n / 3)));
+  const janRows = withJan
+    ? await all(
+        "SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(json_extract(payload_json, '$.jan'), '') <> '' ORDER BY enqueued_at ASC, id ASC LIMIT ?",
+        [withJan]
+      )
+    : [];
+  const rest = await all(
+    `SELECT * FROM crawl_queue WHERE status = 'pending' ${janRows.length ? `AND id NOT IN (${janRows.map((r) => r.id).join(",")})` : ""}
+     ORDER BY (COALESCE(json_extract(payload_json, '$.jan'), '') <> '') ASC, enqueued_at ASC, id ASC LIMIT ?`,
+    [n - janRows.length]
+  );
+  const rows = [...janRows, ...rest];
   const claimed = [];
   for (const r of rows) {
     const u = await run("UPDATE crawl_queue SET status = 'processing', attempts = attempts + 1, processed_at = datetime('now') WHERE id = ? AND status = 'pending'", [r.id]);
