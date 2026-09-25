@@ -307,6 +307,9 @@ export async function processQueueItem(row, ctx = {}) {
   )) || { id: row.task_id, supplier_id: row.supplier_id, supplier_name: row.supplier_name, ship_method: "FBA" };
   if (it.inStock === false) return { code: "SOLD_OUT" };
   if (it.condition === "used" || (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name))) return { code: "NOT_NEW" };
+  // 状態が理由で「再確認済み利益候補」になり得ない商品は、Keepa（名前検索10トークン）を使う前に外す。
+  const cond0 = conditionFlags(it.name);
+  if (cond0.length) return { code: "CONDITION_SKIP", error: `照合前に除外: ${cond0.map((c) => c.label).join("・")}` };
   if (it.source === "html") {
     try {
       await enrichIdentifiers(it); // 利用条件確認済みの取得元だけ詳細ページを読む
@@ -320,10 +323,11 @@ export async function processQueueItem(row, ctx = {}) {
     return { code: msg.includes("429") ? "KEEPA_RATE_LIMIT" : msg.includes("APIキー") ? "KEEPA_KEY_MISSING" : "LOOKUP_ERROR", error: msg.slice(0, 200) };
   }
   if (!info) return { code: "NO_MATCH" };
-  const evaluate = async (cand) => {
+  // 手数料: まずKeepa推定で判定し、利益条件を満たしそうなものだけSP-API（約1秒/回）で公式見積を取る。
+  const evaluate = async (cand, useSpapi = false) => {
     const sp = cand.conservativeSalePrice;
     if (!sp) return null;
-    const cf = await getConfirmedFees(cand.asin, sp, task.ship_method || "FBA");
+    const cf = useSpapi ? await getConfirmedFees(cand.asin, sp, task.ship_method || "FBA") : null;
     const v = await judge(task, it.price, sp, cand.rankDrops30, { referralRate: cand.keepaReferralRate, fbaFee: cand.keepaFbaFee }, cf, {
       fullCosts: true,
       supplierShipping: it.shipping,
@@ -334,14 +338,24 @@ export async function processQueueItem(row, ctx = {}) {
   if (!info.conservativeSalePrice) return { code: "NO_SALEPRICE" };
   let verdict = await evaluate(info);
   let gate = applyGates(it, info, verdict);
+  if (gate.category !== GATE_CATEGORY.EXCLUDED) {
+    verdict = await evaluate(info, true);
+    gate = applyGates(it, info, verdict);
+  }
   // 名前検索で1つに絞れない（NAME_AMBIGUOUS）ときは、同程度に一致した全候補で採算を確認する。
   //   どれか1つでも利益条件を満たせば「要確認」で残し（候補ASINを理由に書く）、全部だめなら除外。
   if (info.matchStatus === "NAME_AMBIGUOUS" && Array.isArray(info.alternatives) && info.alternatives.length) {
     const tried = [{ info, verdict, gate }];
     for (const alt of info.alternatives.slice(0, 4)) {
       const altInfo = { ...alt, matchedBy: "name", matchStatus: "NAME_AMBIGUOUS", matchConflicts: [], productUrl: alt.productUrl };
-      const v = await evaluate(altInfo);
-      if (v) tried.push({ info: altInfo, verdict: v, gate: applyGates(it, altInfo, v) });
+      let v = await evaluate(altInfo);
+      if (!v) continue;
+      let g = applyGates(it, altInfo, v);
+      if (g.category !== GATE_CATEGORY.EXCLUDED) {
+        v = await evaluate(altInfo, true);
+        g = applyGates(it, altInfo, v);
+      }
+      tried.push({ info: altInfo, verdict: v, gate: g });
     }
     const passing = tried.filter((t) => t.gate.category !== GATE_CATEGORY.EXCLUDED).sort((a, b) => (b.verdict.profit || 0) - (a.verdict.profit || 0));
     const pick = passing[0] || tried[0];
@@ -363,45 +377,71 @@ export async function processQueueItem(row, ctx = {}) {
   return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew };
 }
 
-// キューを古い順に処理する（予算まで）。
+// キューを古い順に処理する（予算まで）。2026-09-25: 既定3件ずつ並行（CRAWL_CONCURRENCY で調整）。
+//   取り出すときに status を 'processing' に変えて二重処理を防ぐ。途中で止まった 'processing' は
+//   30分後に 'pending' へ戻して再開する。
+const CONCURRENCY = Math.max(1, Math.min(6, parseInt(process.env.CRAWL_CONCURRENCY || "3", 10) || 3));
+
+async function claimBatch(n) {
+  const rows = await all("SELECT * FROM crawl_queue WHERE status = 'pending' ORDER BY enqueued_at ASC, id ASC LIMIT ?", [n]);
+  const claimed = [];
+  for (const r of rows) {
+    const u = await run("UPDATE crawl_queue SET status = 'processing', attempts = attempts + 1, processed_at = datetime('now') WHERE id = ? AND status = 'pending'", [r.id]);
+    if (u.changes > 0) claimed.push(r);
+  }
+  return claimed;
+}
+
+async function finishItem(row, res) {
+  const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
+  if (transient && row.attempts + 1 < 3) {
+    // 一時的な失敗は後ろへ回して再試行（最大3回）
+    await run("UPDATE crawl_queue SET status = 'pending', enqueued_at = datetime('now'), last_error = ? WHERE id = ?", [res.error || res.code, row.id]);
+    return;
+  }
+  await run(
+    `UPDATE crawl_queue SET status = ?, result = ?, last_error = ?, processed_at = datetime('now'), next_check_at = datetime('now', ?) WHERE id = ?`,
+    [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, row.id]
+  );
+}
+
 export async function processQueue(budget, ctx = {}) {
   const counts = {};
   let processed = 0;
+  // 前回の中断で 'processing' のまま残った行を戻す（チェックポイントからの再開）
+  await run("UPDATE crawl_queue SET status = 'pending' WHERE status = 'processing' AND julianday('now') - julianday(processed_at) > ?", [30 / 1440]);
   for (;;) {
-    const stop = await budgetStop(budget, { checkTokens: processed % 20 === 0 });
+    const stop = await budgetStop(budget, { checkTokens: true });
     if (stop) break;
-    const row = await get("SELECT * FROM crawl_queue WHERE status = 'pending' ORDER BY enqueued_at ASC, id ASC LIMIT 1");
-    if (!row) {
+    const room = budget.maxItems > 0 ? Math.max(1, budget.maxItems - budget.items) : CONCURRENCY;
+    const batch = await claimBatch(Math.min(CONCURRENCY, room));
+    if (!batch.length) {
       budget.stopReason = "QUEUE_EMPTY";
       break;
     }
-    await run("UPDATE crawl_queue SET attempts = attempts + 1 WHERE id = ?", [row.id]);
-    let res;
-    try {
-      res = await processQueueItem(row, ctx);
-    } catch (e) {
-      res = { code: "PROCESS_ERROR", error: String((e && e.message) || e).slice(0, 200) };
+    const results = await Promise.all(
+      batch.map(async (row) => {
+        let res;
+        try {
+          res = await processQueueItem(row, ctx);
+        } catch (e) {
+          res = { code: "PROCESS_ERROR", error: String((e && e.message) || e).slice(0, 200) };
+        }
+        await finishItem(row, res);
+        return res;
+      })
+    );
+    for (const res of results) {
+      counts[res.code] = (counts[res.code] || 0) + 1;
+      processed++;
+      budget.items++;
     }
-    counts[res.code] = (counts[res.code] || 0) + 1;
-    processed++;
-    budget.items++;
-    const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
-    if (transient && row.attempts + 1 < 3) {
-      // 一時的な失敗は後ろへ回して再試行（最大3回）
-      await run("UPDATE crawl_queue SET enqueued_at = datetime('now'), last_error = ? WHERE id = ?", [res.error || res.code, row.id]);
-      if (res.code === "KEEPA_RATE_LIMIT") await sleep(15000);
-    } else {
-      await run(
-        `UPDATE crawl_queue SET status = ?, result = ?, last_error = ?, processed_at = datetime('now'), next_check_at = datetime('now', ?) WHERE id = ?`,
-        [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, row.id]
-      );
-    }
-    if (res.code === "KEEPA_KEY_MISSING") {
+    if (results.some((r) => r.code === "KEEPA_KEY_MISSING")) {
       budget.stopReason = "KEEPA_KEY_MISSING";
       break;
     }
-    if (ctx.onProgress && processed % 5 === 0) await ctx.onProgress({ processed, counts });
-    await sleep(300);
+    if (results.some((r) => r.code === "KEEPA_RATE_LIMIT")) await sleep(15000);
+    if (ctx.onProgress) await ctx.onProgress({ processed, counts });
   }
   try {
     await flushKeepaUsage();

@@ -184,3 +184,32 @@ test("実現利益: 先入先出で原価を引き、仕入れ記録の無い販
   assert.equal(m.realized_profit, null, "SKU9 の原価が無いので確定しない");
   assert.equal(m.purchases_cash, 2200);
 });
+
+test("高速化: 型番が取れる商品は型番で検索（店舗間で共有）・型番らしくない語は使わない", async () => {
+  const { modelSearchTerm } = await import("../lib/amazon.js");
+  assert.equal(modelSearchTerm("CORSAIR｜コルセア 電源ユニット RM850x -2024- Cybenetics Gold ATX3.1 850W（ブラック） CP-9020270-JP").term, "CP-9020270-JP");
+  assert.equal(modelSearchTerm("ネットギア NETGEAR ギガビット8ポート アンマネージプラススイッチ GS308E-300JPS").key, "gs308e300jps");
+  assert.equal(modelSearchTerm("Hape ハペ E0347 ウォーク ア ロング パピー 1歳 木製"), null, "短い・確度の低いコードは使わない");
+});
+
+test("高速化: 状態が悪い商品はKeepaを使う前に外す（照合前除外）", async () => {
+  const db = await import("../lib/db.js");
+  const { processQueueItem } = await import("../lib/pipeline.mjs");
+  const r = await processQueueItem({ task_id: 1, supplier_id: 4, payload_json: JSON.stringify({ name: "TP-Link TL-SG1048【箱破損・未使用品】", price: 12870, inStock: true }) });
+  assert.equal(r.code, "CONDITION_SKIP");
+});
+
+test("並行処理: 件数の予算を超えて取り出さない・中断した processing は次回 pending に戻る", async () => {
+  const db = await import("../lib/db.js");
+  const { processQueue, createBudget } = await import("../lib/pipeline.mjs");
+  await db.run("DELETE FROM crawl_queue");
+  for (let i = 1; i <= 5; i++) {
+    await db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, enqueued_at) VALUES (?, 1, 3, 'rakuten_api', ?, 1000, 'pending', datetime('now', ?))", [`p${i}`, JSON.stringify({ offerKey: `p${i}`, name: `商品${i}`, price: 1000, inStock: false }), `-${10 - i} minutes`]);
+  }
+  await db.run("UPDATE crawl_queue SET status='processing', processed_at=datetime('now','-2 hours') WHERE offer_key='p5'");
+  const r1 = await processQueue(createBudget({ maxMs: 60000, maxItems: 2, tokenFloor: 0 }));
+  assert.equal(r1.processed, 2);
+  const r2 = await processQueue(createBudget({ maxMs: 60000, tokenFloor: 0 }));
+  assert.equal(r2.processed, 3, "中断した p5 も再開して処理する");
+  assert.equal((await db.get("SELECT COUNT(*) c FROM crawl_queue WHERE status='done'")).c, 5);
+});

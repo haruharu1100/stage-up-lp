@@ -1,5 +1,5 @@
 import { getSetting, getKeepaCache, setKeepaCache, recordKeepaCall } from "./db.js";
-import { classifyMatch, classifyJanMatch, priceRatioSanity, extractPackCount, AUTO_ELIGIBLE_STATUSES } from "./match.mjs";
+import { classifyMatch, classifyJanMatch, priceRatioSanity, extractPackCount, AUTO_ELIGIBLE_STATUSES, extractModelCandidates } from "./match.mjs";
 import { analyzePrice, computeConservativeSalePrice } from "./price-risk.mjs";
 import { calculateProfit, keepaFeesFrom } from "./profit.mjs";
 
@@ -382,10 +382,30 @@ function cleanName(name) {
 //     一致と言える候補が1つに絞れたときだけ採用する。複数残れば「要確認(NAME_AMBIGUOUS)」。
 //   ★返った20件をそのまま一致商品として扱うことはしない。
 // ─────────────────────────────────────────────────────────────
+// 商品名から「型番で検索する語」を選ぶ（2026-09-25 高速化）。
+//   同じ型番を複数の店舗が売っていても Keepa の検索（10トークン）は1回だけにし、結果を共有する。
+//   形が型番らしい（medium以上）もののうち最も長いものを、区切り記号を残した元の表記で使う。
+export function modelSearchTerm(name) {
+  const cands = extractModelCandidates(name || "", null).filter((c) => c.confidence !== "low" && c.value.length >= 6);
+  if (!cands.length) return null;
+  const best = cands.sort((a, b) => b.value.length - a.value.length)[0];
+  const raw = String(name).split(/[\s　、，,｜|（）()【】\[\]]+/).find((w) => w.toLowerCase().replace(/[^a-z0-9]/g, "") === best.value);
+  return { term: raw || best.value, key: best.value };
+}
+
+export async function searchCandidatesByModel(name) {
+  const m = modelSearchTerm(name);
+  if (!m) return null;
+  return searchCandidatesByTerm(m.term, `namelist:model:${m.key}`);
+}
+
 export async function searchCandidatesByName(name) {
   const term = cleanName(name);
   if (!term || term.length < 3) return [];
-  const cacheKey = `namelist:${term.toLowerCase()}`;
+  return searchCandidatesByTerm(term, `namelist:${term.toLowerCase()}`);
+}
+
+async function searchCandidatesByTerm(term, cacheKey) {
   const cached = await getKeepaCache(cacheKey);
   if (cached !== undefined) return Array.isArray(cached) ? cached : [];
 
@@ -548,7 +568,9 @@ export async function lookupProduct(item) {
       };
     }
   }
-  const list = await searchCandidatesByName(item && item.name);
+  // 型番で探せる商品は型番検索（店舗間で共有）。0件なら商品名で探す。
+  let list = await searchCandidatesByModel(item && item.name);
+  if (!list || !list.length) list = await searchCandidatesByName(item && item.name);
   const sel = selectBestCandidate(item || {}, list);
   if (!sel.chosen) return null;
   const byName = sel.chosen;
@@ -581,7 +603,14 @@ export async function lookupProduct(item) {
 
 
 // 設定値（推定の元）を1か所で読む。利益計算そのものは lib/profit.mjs に委譲する。
+// 設定は1分間だけ覚えておく（1件ごとに7回DBへ問い合わせていたのを減らす・2026-09-25）
+let _feeSettingsMemo = { at: 0, value: null };
 async function feeSettings() {
+  if (_feeSettingsMemo.value && Date.now() - _feeSettingsMemo.at < 60000) return _feeSettingsMemo.value;
+  _feeSettingsMemo = { at: Date.now(), value: await loadFeeSettings() };
+  return _feeSettingsMemo.value;
+}
+async function loadFeeSettings() {
   // 空文字＝未入力＝不明（UNKNOWN）。0円とは区別する。
   const numOrNull = async (k) => {
     const v = await getSetting(k);
