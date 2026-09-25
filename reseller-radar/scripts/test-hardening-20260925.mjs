@@ -94,6 +94,8 @@ test("公式API: 楽天の送料込み/送料別・バリエーション価格�
   const y2 = normalizeYahooItem({ name: "n", url: "https://u", price: 100, shipping: { code: 3 }, inStock: false });
   assert.equal(y2.shipping.status, "UNKNOWN");
   assert.equal(y2.inStock, false);
+  // 実際の応答（2026-09-25 実測）は {Items:[{…}]}（formatVersion=2）。Item で包まれる形にも対応
+  assert.equal(normalizeRakutenItem({ Item: { itemName: "x", itemPrice: 13800, itemUrl: "https://item.rakuten.co.jp/a/b/", itemCode: "a:b", postageFlag: 0, availability: 1 } }).price, 13800);
   assert.equal(keywordFromTaskUrl("https://search.rakuten.co.jp/search/mall/ASUS%20%E3%83%AB%E3%83%BC%E3%82%BF%E3%83%BC/?used=0"), "ASUS ルーター");
   assert.equal(keywordFromTaskUrl("https://shopping.yahoo.co.jp/search?p=%E3%82%BB%E3%83%BC%E3%83%AB&used=0"), "セール");
 });

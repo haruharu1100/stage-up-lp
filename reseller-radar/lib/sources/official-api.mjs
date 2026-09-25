@@ -45,7 +45,7 @@ async function fetchJson(url, { timeoutMs = 20000, headers = {} } = {}) {
 
 // ── 楽天：結果1件を共通形式へ ──
 export function normalizeRakutenItem(raw) {
-  const it = raw && raw.item ? raw.item : raw; // formatVersion=1/2 両対応
+  const it = raw && (raw.Item || raw.item) ? raw.Item || raw.item : raw; // formatVersion=1/2 両対応
   if (!it || !it.itemName || !it.itemUrl) return null;
   const price = Number(it.itemPrice);
   const min = Number(it.itemPriceMin1), max = Number(it.itemPriceMax1);
@@ -132,8 +132,10 @@ export async function searchRakuten(keyword, page = 1, env = process.env, { item
   const r = await fetchJson(`${RAKUTEN_ENDPOINT}?${q}`);
   if (r.status === 404 && r.json && r.json.error === "not_found") return { outcome: "EMPTY_RESULT", items: [], httpStatus: 404, total: 0 };
   if (r.status !== 200 || !r.json) return { outcome: "FAILED", error: r.error || `HTTP_${r.status}`, httpStatus: r.status, items: [] };
-  if (!Array.isArray(r.json.items)) return { outcome: "FAILED", error: "UNEXPECTED_STRUCTURE", httpStatus: 200, items: [] };
-  const items = r.json.items.map(normalizeRakutenItem).filter(Boolean);
+  // 実際の応答は "Items"（2026-09-25 実測）。資料の表記 "items" にも対応する。
+  const list = Array.isArray(r.json.Items) ? r.json.Items : Array.isArray(r.json.items) ? r.json.items : null;
+  if (!list) return { outcome: "FAILED", error: "UNEXPECTED_STRUCTURE", httpStatus: 200, items: [] };
+  const items = list.map(normalizeRakutenItem).filter(Boolean);
   const total = Number(r.json.count) || 0;
   if (items.length === 0) return total === 0 ? { outcome: "EMPTY_RESULT", items, total, httpStatus: 200 } : { outcome: "FAILED", error: "PARSE_ZERO", items, total, httpStatus: 200 };
   return { outcome: "OK", items, total, pageCount: Number(r.json.pageCount) || null, httpStatus: 200 };
