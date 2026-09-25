@@ -1,29 +1,19 @@
 import { NextResponse } from "next/server";
-import { runTask, runAllTasks } from "@/lib/crawler";
+import { requireAdmin } from "@/lib/auth.mjs";
 
-// Vercel（無料プラン）の関数の最長実行時間は60秒。
 export const runtime = "nodejs";
-export const maxDuration = 60;
 
-export async function POST(req) {
-  let body = {};
-  try {
-    body = await req.json();
-  } catch {
-    body = {};
-  }
-
-  try {
-    if (body && body.taskId) {
-      const result = await runTask(body.taskId);
-      return NextResponse.json({ mode: "single", result });
-    }
-    const summary = await runAllTasks();
-    return NextResponse.json({ mode: "all", summary });
-  } catch (e) {
-    return NextResponse.json(
-      { error: e.message || String(e) },
-      { status: 500 }
-    );
-  }
+// 2026-09-25 停止：Vercel上から仕入れ先サイトを直接読みに行く旧経路は廃止した。
+//   理由: ①60秒制限で取りこぼす ②仕入れ先の利用条件（楽天は許可なき自動取得を禁止）
+//         ③未認証で誰でも巡回を起動できた。
+//   検索は「利益商品を検索」（/api/search → Mac常駐ワーカー）だけを使う。
+async function gone(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
+  return NextResponse.json(
+    { error: "この旧経路は停止しました。「利益商品を検索」を使ってください。", gone: true },
+    { status: 410 }
+  );
 }
+export const GET = gone;
+export const POST = gone;

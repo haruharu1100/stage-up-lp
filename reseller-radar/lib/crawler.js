@@ -7,7 +7,9 @@ import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
 import { extractProductIdentifiers, extractOfferPrice, crossCheckPrice } from "./identifiers.mjs";
 import { classifyRestrictedFood } from "./category-filter.mjs";
 import { shouldSkipAsDuplicate } from "./offer-dedup.mjs";
-import { stripInstallment, stripPromo } from "./price-clean.mjs";
+import { cleanPriceText } from "./price-clean.mjs";
+import { detailPageAllowed } from "./source-policy.mjs";
+import { classifyFetchedPage, FETCH_OUTCOME } from "./fetch-guard.mjs";
 import { isCatalogHistoryEnabled, recordOfferObservation } from "./product-catalog.mjs";
 import { planExploration, dropSoldOutFindings } from "./explore-routes.mjs";
 import { ensureAbTestStarted } from "./ab-test.mjs";
@@ -31,7 +33,7 @@ const RESOLVED_PROFIT_POLICY = "PROFIT_CONFIG:min1500/rate10/roi15";
 // 巡回1回の実消費（概算）を計測するためだけに使う。取得不可でも巡回は止めない。
 async function keepaTokensLeft() {
   try {
-    const key = ((await getSetting("keepa_key")) || process.env.KEEPA_KEY || "").trim();
+    const key = (process.env.KEEPA_KEY || "").trim(); // 秘密は環境変数のみ（DBは見ない）
     if (!key) return null;
     const r = await fetch("https://api.keepa.com/token?key=" + encodeURIComponent(key));
     const d = await r.json();
@@ -215,7 +217,7 @@ function pickPrice(text, requireCurrency = false) {
   if (!text) return null;
   // §9監査：分割払い（月々○円×N回 等）を先に除去し、分割月額を仕入れ値と誤認しない。
   // さらに販促金額（○円オフ/CP/ポイント還元 等）も除去し、割引額を仕入れ値と誤認しない。
-  const s = stripPromo(stripInstallment(String(text)));
+  const s = cleanPriceText(text); // 分割/○円以上/参考価格/販促を除去（2026-09-25 誤読事故の再発防止）
   // ¥1980 / ￥1980（半角¥ U+00A5 / 全角￥ U+FFE5）
   const yen = s.match(/[¥￥]\s?(\d{3,7})/);
   if (yen) return parseInt(yen[1], 10);
@@ -247,7 +249,7 @@ function isSoldOut(text) {
 //  - フリマ/オークション（ヤフオク・ラクマ・メルカリ等）は、
 //    「新品・未使用」と明記された商品だけOK（無記載は中古の可能性が高いので除外）
 //  - それ以外（通常の新品販売サイト）は新品としてOK
-function isNewPurchasable(name, supplierName) {
+export function isNewPurchasable(name, supplierName) {
   const s = String(name || "");
   const sup = String(supplierName || "");
   const saysNew = /新品|未使用/.test(s);
@@ -311,10 +313,15 @@ export function isPrioritizedDetailHost(u) {
 // 1商品ぶんの詳細ページを取得して、HIGH信頼のJAN/型番を item に付与する。
 // 失敗しても何もしない（安全側）。JANはHIGH一意のときだけ。型番はHIGHのみ「明示型番」扱い。
 export async function enrichIdentifiers(it) {
-  if (!it || !it.link || !isPrioritizedDetailHost(it.link)) return;
+  // ★2026-09-25: 詳細ページ(HTML)の自動取得は、利用条件を確認済みの取得元だけ（楽天は規約で禁止）。
+  if (!it || !it.link || !isPrioritizedDetailHost(it.link) || !detailPageAllowed(it.link)) return;
   let html;
   try {
-    html = await fetchHtml(it.link);
+    const r = await fetchDirect(it.link);
+    if (r.status !== 200) return;
+    const cls = classifyFetchedPage({ url: it.link, httpStatus: r.status, html: r.html, extractedCount: 1 });
+    if (cls.outcome !== FETCH_OUTCOME.OK) return; // ブロック頁などは読まない
+    html = r.html;
   } catch {
     return;
   }
@@ -740,7 +747,7 @@ function extractRakuten($, url) {
     // §9監査：分割払い（月々○円×N回 等）と販促金額（○円オフ/CP/ポイント還元 等）を
     //   先に除去してから金額を拾う。旧実装は英字OFFしか消せず「200円オフ」等を仕入れ値と
     //   誤認していた（偽の利益＝誤仕入れ危険）。stripPromo で網羅的に除去する。
-    const s = stripPromo(stripInstallment(String(t)));
+    const s = cleanPriceText(t);
     const ms = [...s.matchAll(/[¥￥]\s?(\d{3,6})|(\d{3,6})\s?円/g)]
       .map((m) => parseInt(m[1] || m[2], 10))
       .filter((n) => n >= 200);
@@ -833,8 +840,47 @@ function extractMercari($, url) {
   return items;
 }
 
+// 直接取得（中継サービスを使わない）。HTTPエラーでも例外にせず状態を返す。
+export async function fetchDirect(url, { timeoutMs = 20000 } = {}) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "ja,en;q=0.8" },
+      redirect: "follow",
+      signal: ac.signal,
+    });
+    return { status: res.status, html: await res.text() };
+  } catch (e) {
+    return { status: 0, html: "", error: e && e.name === "AbortError" ? "TIMEOUT" : "NETWORK_ERROR" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 一覧ページを直接取得して抽出し、「本物の検索結果か」を判定して返す（2026-09-25〜）。
+//   戻り値: { items, outcome, reason, httpStatus }
+export async function fetchAndExtractDirect(url, supplier) {
+  const r = await fetchDirect(url);
+  if (!r.status || r.status >= 400) {
+    return { items: [], outcome: FETCH_OUTCOME.FETCH_ERROR, reason: r.error || `HTTP ${r.status}`, httpStatus: r.status };
+  }
+  let items = [];
+  try {
+    items = extractFromHtml(r.html, url, supplier);
+  } catch {
+    items = [];
+  }
+  const cls = classifyFetchedPage({ url, httpStatus: r.status, html: r.html, extractedCount: items.length });
+  return { items: cls.outcome === FETCH_OUTCOME.OK ? items : [], outcome: cls.outcome, reason: cls.reason, httpStatus: r.status };
+}
+
 export async function extractItems(url, supplier) {
   const html = await fetchHtml(url);
+  return extractFromHtml(html, url, supplier);
+}
+
+export function extractFromHtml(html, url, supplier) {
   const $ = cheerio.load(html);
 
   // Yahoo!ショッピングは埋め込みJSONを優先的に読む（最も確実）。

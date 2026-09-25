@@ -1,0 +1,176 @@
+// =====================================================================
+// DBマイグレーション（版番号つき・追記のみ・既存データを壊さない）。
+// ---------------------------------------------------------------------
+//   settings.schema_version に適用済みの版を記録する。各版は冪等（何度流しても同じ）。
+//   ロールバック: 追加した表・列は旧コードから参照されないため、旧コードに戻しても動く。
+//   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
+// =====================================================================
+
+export const SCHEMA_VERSION = 3;
+
+export const MIGRATIONS = [
+  {
+    version: 1,
+    name: "2026-09-25 秘密情報をDBから削除・キュー/取得記録/候補履歴/KPI/実績の表を追加",
+    sql: [
+      // 秘密情報はDBに置かない（Macの secrets.env へ移設済み）
+      `DELETE FROM settings WHERE key IN ('keepa_key','sp_client_id','sp_client_secret','sp_refresh_token','smtp_pass','smtp_user','rakuten_app_id','rakuten_access_key','yahoo_client_id','admin_password_hash','session_secret')`,
+
+      // 永続キュー：取得した候補を1件ずつ保存し、未処理位置から再開する
+      `CREATE TABLE IF NOT EXISTS crawl_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        offer_key TEXT NOT NULL,          -- 取得元+店舗+商品ID（店舗別オファーの一意キー）
+        task_id INTEGER,
+        supplier_id INTEGER,
+        supplier_name TEXT,
+        source TEXT,                      -- rakuten_api / yahoo_api / html
+        payload_json TEXT,                -- 取得時の商品データ（名前・価格・URL・送料・在庫…）
+        price INTEGER,
+        status TEXT DEFAULT 'pending',    -- pending / done / failed / skipped
+        attempts INTEGER DEFAULT 0,
+        last_error TEXT,
+        result TEXT,                      -- 処理結果の理由コード
+        enqueued_at TEXT DEFAULT (datetime('now')),
+        last_seen_at TEXT DEFAULT (datetime('now')),
+        processed_at TEXT,
+        next_check_at TEXT
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS ux_crawl_queue_offer ON crawl_queue(offer_key)`,
+      `CREATE INDEX IF NOT EXISTS ix_crawl_queue_status ON crawl_queue(status, enqueued_at)`,
+
+      // 取得1回ごとの結果（正常／失敗／正当な0件を区別）
+      `CREATE TABLE IF NOT EXISTS source_fetch_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id INTEGER,
+        supplier_id INTEGER,
+        method TEXT,                      -- api / html / none
+        page INTEGER,
+        outcome TEXT,                     -- OK / EMPTY_RESULT / BLOCKED / ERROR_PAGE / NO_STRUCTURE / FETCH_ERROR / WAITING_CREDENTIALS / TERMS_UNVERIFIED / PROHIBITED
+        reason TEXT,
+        http_status INTEGER,
+        items INTEGER DEFAULT 0,
+        new_items INTEGER DEFAULT 0,
+        fetched_at TEXT DEFAULT (datetime('now'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_fetch_log_time ON source_fetch_log(fetched_at)`,
+
+      // 候補の状態変更の履歴（失効の根拠を残す）
+      `CREATE TABLE IF NOT EXISTS candidate_status_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target TEXT,                      -- findings / notifications
+        target_id INTEGER,
+        asin TEXT,
+        old_status TEXT,
+        new_status TEXT,
+        reason_code TEXT,                 -- PRICE_MISREAD / PRICE_UP / SOLD_OUT / CONDITION / SET_MISMATCH / STALE / AMAZON_PRICE_DOWN …
+        reason_text TEXT,
+        evidence_json TEXT,
+        decided_by TEXT,
+        decided_at TEXT DEFAULT (datetime('now'))
+      )`,
+
+      // Keepa実消費とキャッシュ命中（日別）
+      `CREATE TABLE IF NOT EXISTS keepa_usage_daily (
+        day TEXT PRIMARY KEY,
+        calls INTEGER DEFAULT 0,
+        tokens_consumed INTEGER DEFAULT 0,
+        cache_hits INTEGER DEFAULT 0,
+        cache_misses INTEGER DEFAULT 0,
+        updated_at TEXT DEFAULT (datetime('now'))
+      )`,
+
+      // KPI（日別）
+      `CREATE TABLE IF NOT EXISTS kpi_daily (
+        day TEXT PRIMARY KEY,
+        fetch_ok INTEGER, fetch_failed INTEGER, fetch_empty INTEGER, fetch_waiting INTEGER,
+        new_products INTEGER, rediscovered_products INTEGER,
+        matched INTEGER, queue_pending INTEGER, queue_oldest_wait_min INTEGER,
+        verified_candidates INTEGER, conditional_candidates INTEGER, conditional_breakdown TEXT,
+        expected_profit_sum INTEGER, purchasable_qty_known INTEGER,
+        keepa_tokens INTEGER, keepa_cache_hit_rate REAL,
+        expired_price INTEGER, expired_mismatch INTEGER, expired_cost INTEGER, expired_other INTEGER,
+        first_result_sec INTEGER,
+        primary_kpi INTEGER,              -- 再確認後も購入条件と利益条件を満たす重複なし新規商品数
+        detail_json TEXT,
+        computed_at TEXT DEFAULT (datetime('now'))
+      )`,
+
+      // 実際の仕入れ・販売・運用費（実現利益の計算用。自動購入はしない）
+      `CREATE TABLE IF NOT EXISTS purchases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        purchased_on TEXT, asin TEXT, sku TEXT, jan TEXT, supplier TEXT, product_name TEXT,
+        qty INTEGER, unit_cost INTEGER, shipping INTEGER DEFAULT 0, other_cost INTEGER DEFAULT 0,
+        note TEXT, import_batch TEXT, created_at TEXT DEFAULT (datetime('now'))
+      )`,
+      `CREATE TABLE IF NOT EXISTS sales_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        posted_on TEXT, order_id TEXT, sku TEXT, asin TEXT, txn_type TEXT, qty INTEGER,
+        product_sales INTEGER DEFAULT 0, shipping_credits INTEGER DEFAULT 0, promo INTEGER DEFAULT 0,
+        selling_fees INTEGER DEFAULT 0, fba_fees INTEGER DEFAULT 0, other_fees INTEGER DEFAULT 0,
+        other INTEGER DEFAULT 0, total INTEGER DEFAULT 0,
+        raw_json TEXT, import_batch TEXT, row_hash TEXT, created_at TEXT DEFAULT (datetime('now'))
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_ledger_hash ON sales_ledger(row_hash)`,
+      `CREATE TABLE IF NOT EXISTS opex_monthly (
+        month TEXT PRIMARY KEY, amount INTEGER, note TEXT, updated_at TEXT DEFAULT (datetime('now'))
+      )`,
+    ],
+    columns: [
+      ["findings", "offer_key", "TEXT"],
+      ["findings", "rank_drops_30", "INTEGER"],
+      ["findings", "market_monthly_sold", "INTEGER"],
+      ["findings", "supplier_shipping", "INTEGER"],
+      ["findings", "cost_status_json", "TEXT"], // 費用ごとの 確認済み/見積/未確認 と根拠
+      ["findings", "unknown_costs", "TEXT"],
+      ["findings", "price_source", "TEXT"],
+      ["findings", "in_stock", "INTEGER"],
+      ["findings", "variant_status", "TEXT"],
+      ["findings", "condition_flags", "TEXT"],
+      ["findings", "supplier_observed_at", "TEXT"],
+      ["findings", "amazon_observed_at", "TEXT"],
+      ["findings", "status_reason_code", "TEXT"],
+      ["findings", "expired_at", "TEXT"],
+      ["findings", "first_found_at", "TEXT"],
+      ["findings", "rediscovered", "INTEGER"],
+      ["findings", "purchasable_qty", "INTEGER"],
+      ["findings", "run_id", "INTEGER"],
+      ["notifications", "status", "TEXT"],
+      ["notifications", "invalid_reason", "TEXT"],
+      ["notifications", "invalidated_at", "TEXT"],
+      ["search_runs", "kind", "TEXT"],
+      ["search_runs", "target_json", "TEXT"],
+      ["search_runs", "first_result_at", "TEXT"],
+      ["search_runs", "stop_reason", "TEXT"],
+      ["search_runs", "queue_remaining", "INTEGER"],
+      ["search_runs", "cancel_requested", "INTEGER"],
+      ["tasks", "next_page", "INTEGER"],
+      ["tasks", "last_fetch_outcome", "TEXT"],
+    ],
+  },
+  {
+    version: 2,
+    name: "2026-09-25 findings を店舗オファー単位で一意に",
+    sql: [`CREATE INDEX IF NOT EXISTS ix_findings_offer ON findings(offer_key)`, `CREATE INDEX IF NOT EXISTS ix_findings_asin ON findings(asin)`],
+    columns: [],
+  },
+  {
+    version: 3,
+    name: "2026-09-25 KPI計測の開始時刻",
+    sql: [`INSERT OR IGNORE INTO settings (key, value) VALUES ('kpi_started_at', datetime('now'))`],
+    columns: [],
+  },
+];
+
+// db.js から呼ばれる。client は @libsql/client、hasColumn(table,col) を渡す。
+export async function runMigrations(client, { addColumnIfMissing, getVersion, setVersion }) {
+  const current = Number(await getVersion()) || 0;
+  const applied = [];
+  for (const m of MIGRATIONS) {
+    if (m.version <= current) continue;
+    for (const sql of m.sql) await client.execute(sql);
+    for (const [t, c, type] of m.columns) await addColumnIfMissing(t, c, type);
+    await setVersion(m.version);
+    applied.push(m.version);
+  }
+  return { from: current, to: Math.max(current, ...applied, 0), applied };
+}

@@ -32,7 +32,7 @@ const DAY = 86400000;
 const pool = JSON.parse(readFileSync(POOL, "utf8"));
 
 async function getKey() {
-  const key = ((await getSetting("keepa_key")) || process.env.KEEPA_KEY || "").trim();
+  const key = (process.env.KEEPA_KEY || "").trim();
   if (!key) throw new Error("Keepa APIキーが未設定です（設定画面/環境変数）。");
   return key;
 }

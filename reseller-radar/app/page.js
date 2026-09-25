@@ -3,317 +3,176 @@
 import { useEffect, useState } from "react";
 
 function yen(n) {
-  return "¥" + (Number(n) || 0).toLocaleString("ja-JP");
+  return n == null ? "—" : "¥" + (Number(n) || 0).toLocaleString("ja-JP");
+}
+function jst(s) {
+  if (!s) return "—";
+  const d = new Date(String(s).includes("T") ? s : String(s).replace(" ", "T") + "Z");
+  return isNaN(d) ? s : d.toLocaleString("ja-JP", { hour12: false });
 }
 
-export default function NotificationsPage() {
-  const [items, setItems] = useState([]);
-  const [showHidden, setShowHidden] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [crawling, setCrawling] = useState(false);
-  const [summary, setSummary] = useState(null);
-  // 1ボタン検索（常駐ワーカー経路）の状態。ブラウザを閉じても継続するので、
-  // ページを開くたびに実行中の依頼があれば自動で追従表示する。
-  const [searchRun, setSearchRun] = useState(null);
-  const [searching, setSearching] = useState(false);
+const STOP_LABEL = {
+  TIME_BUDGET: "時間の上限で区切り（未処理は次回へ）",
+  KEEPA_TOKENS: "Keepa残量で区切り（次回続きから）",
+  CANCELED: "取り消し",
+  QUEUE_EMPTY: "未処理なし（すべて処理済み）",
+  KEEPA_KEY_MISSING: "KeepaキーがMacに未設定",
+};
 
-  async function load(hidden) {
+function StatusPanel({ status }) {
+  if (!status) return null;
+  const w = status.worker || {};
+  const c = w.configured || {};
+  const waiting = (status.fetch24h || []).filter((r) => ["WAITING_CREDENTIALS", "TERMS_UNVERIFIED", "PROHIBITED"].includes(r.outcome)).reduce((a, r) => a + r.c, 0);
+  const failed = (status.fetch24h || []).filter((r) => !["OK", "EMPTY_RESULT", "WAITING_CREDENTIALS", "TERMS_UNVERIFIED", "PROHIBITED"].includes(r.outcome)).reduce((a, r) => a + r.c, 0);
+  return (
+    <div className="card" style={{ fontSize: 13 }}>
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+        <div>
+          <b>Macワーカー：</b>
+          {w.online ? <span style={{ color: "#1a7f37" }}>オンライン</span> : <span style={{ color: "#b42318" }}>オフライン（検索は実行されません）</span>}
+          <span style={{ color: "#98a2b3" }}>（最終応答 {jst(w.heartbeatAt)}）</span>
+        </div>
+        <div><b>未処理キュー：</b>{status.queue.pending}件</div>
+        <div><b>直近24時間の取得：</b>失敗 {failed} ／ 認証・規約待ち {waiting}</div>
+      </div>
+      <div style={{ marginTop: 6 }}>
+        <b>取得元：</b>
+        楽天 {c.rakutenApi ? "公式API 設定済み" : <span style={{ color: "#b42318" }}>公式APIの認証待ち（画面の自動取得は規約で禁止）</span>} ／
+        Yahoo! {c.yahooApi ? "公式API 設定済み" : <span style={{ color: "#b42318" }}>公式APIの認証待ち</span>} ／
+        Keepa {c.keepa ? "設定済み" : <span style={{ color: "#b42318" }}>未設定</span>} ／
+        SP-API {c.spapi ? "設定済み" : "未設定"}
+      </div>
+      <div style={{ marginTop: 4, color: "#98a2b3" }} className="mono">
+        画面の版 {status.web.build.commit} ／ Macの版 {w.version || "—"} ／ DB版 {status.web.schemaInDb}（期待 {status.web.schemaExpected}）
+      </div>
+    </div>
+  );
+}
+
+export default function HomePage() {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState(null);
+  const [searchRun, setSearchRun] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
     setLoading(true);
-    const res = await fetch(`/api/notifications?hidden=${hidden ? 1 : 0}`);
-    setItems(await res.json());
+    const [n, s] = await Promise.all([fetch("/api/notifications"), fetch("/api/status")]);
+    setItems(await n.json());
+    setStatus(await s.json());
     setLoading(false);
   }
 
-  // 実行中の検索依頼を確認し、あれば進捗を追う（＝検索中に候補が順次表示される）。
-  async function pollSearch() {
+  async function poll() {
     try {
-      const res = await fetch("/api/search");
-      const data = await res.json();
-      setSearchRun(data.run || null);
-      if (data.run && (data.run.status === "queued" || data.run.status === "running")) {
-        setSearching(true);
-        load(showHidden); // 進捗のたびに最新の利益候補を取り込む
-        return true; // まだ動いている
-      }
-      setSearching(false);
-      if (data.run && data.run.status === "done") load(showHidden);
-      return false;
-    } catch (_) {
-      setSearching(false);
+      const d = await (await fetch("/api/search")).json();
+      setSearchRun(d.run || null);
+      return d.run && (d.run.status === "queued" || d.run.status === "running");
+    } catch {
       return false;
     }
   }
 
-  // 「利益商品を検索」を1回押す＝依頼を投入して即返る。実処理はMac常駐ワーカー。
   async function startSearch() {
-    setSearching(true);
-    setSummary(null);
-    try {
-      const res = await fetch("/api/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: "ui" }),
-      });
-      if (res.status === 409) {
-        // 機能フラグOFF＝旧経路へフォールバック（従来の全タスク巡回）。
-        setSearching(false);
-        return crawlAll();
-      }
-      const data = await res.json();
-      setSearchRun(data.run || null);
-    } catch (e) {
-      setSearchRun({ status: "error", message: String(e) });
-      setSearching(false);
-    }
+    setBusy(true);
+    const res = await fetch("/api/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: "ui" }) });
+    const d = await res.json().catch(() => ({}));
+    setSearchRun(d.run || { status: "error", message: d.error });
+    setBusy(false);
+  }
+
+  async function cancel() {
+    if (!searchRun) return;
+    const d = await (await fetch(`/api/search?id=${searchRun.runId}`, { method: "DELETE" })).json();
+    setSearchRun(d.run);
+  }
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    window.location.href = "/login";
   }
 
   useEffect(() => {
-    load(showHidden);
-  }, [showHidden]);
-
-  // 検索の進捗ポーリング（3秒おき）。実行中でなければ静かに止まる。
-  useEffect(() => {
-    let timer = null;
+    load();
     let alive = true;
+    let timer;
     const tick = async () => {
-      const running = await pollSearch();
-      if (alive) timer = setTimeout(tick, running ? 3000 : 8000);
+      const running = await poll();
+      if (running) load();
+      if (alive) timer = setTimeout(tick, running ? 3000 : 10000);
     };
     tick();
     return () => {
       alive = false;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showHidden]);
+  }, []);
 
-  async function hide(id) {
-    await fetch("/api/notifications", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, hidden: showHidden ? 0 : 1 }),
-    });
-    load(showHidden);
-  }
-
-  async function crawlAll() {
-    setCrawling(true);
-    setSummary(null);
-    try {
-      const res = await fetch("/api/crawl", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      const data = await res.json();
-      setSummary(data);
-      load(showHidden);
-    } catch (e) {
-      setSummary({ error: String(e) });
-    }
-    setCrawling(false);
-  }
-
+  const running = searchRun && (searchRun.status === "queued" || searchRun.status === "running");
+  const workerOnline = status && status.worker && status.worker.online;
   return (
     <div>
       <div className="page-head">
-        <h1>通知</h1>
+        <h1>仕入れセンサー</h1>
         <div className="row-actions">
-          <button
-            className="btn secondary small"
-            onClick={() => setShowHidden((v) => !v)}
-          >
-            {showHidden ? "通常表示に戻す" : "非表示分を見る"}
-          </button>
-          <button className="btn" onClick={startSearch} disabled={searching}>
-            {searching ? "検索中…" : "利益商品を検索"}
-          </button>
-          <button className="btn secondary small" onClick={crawlAll} disabled={crawling}>
-            {crawling ? "巡回中…" : "今すぐ全タスクを巡回（旧）"}
-          </button>
+          <button className="btn" onClick={startSearch} disabled={busy || running}>{running ? "検索中…" : "利益商品を検索"}</button>
+          {running && <button className="btn secondary small" onClick={cancel}>取り消す</button>}
+          <button className="btn ghost small" onClick={logout}>ログアウト</button>
         </div>
       </div>
 
-      {searchRun && (searchRun.status === "queued" || searchRun.status === "running") && (
-        <div className="card" style={{ borderLeft: "4px solid #1a56db" }}>
-          <strong>検索中…</strong>
-          <div style={{ fontSize: 13, color: "#55617a", margin: "4px 0" }}>
-            {searchRun.message || "Mac常駐ワーカーが検索を進めています。ブラウザを閉じても継続します。"}
-          </div>
-          {searchRun.percent != null && (
-            <div
-              style={{
-                height: 8,
-                borderRadius: 6,
-                background: "#e8eefb",
-                overflow: "hidden",
-                margin: "6px 0",
-              }}
-            >
-              <div
-                style={{
-                  width: `${searchRun.percent}%`,
-                  height: "100%",
-                  background: "#1a56db",
-                  transition: "width .4s",
-                }}
-              />
-            </div>
-          )}
+      <StatusPanel status={status} />
+
+      {searchRun && (
+        <div className="card" style={{ borderLeft: `4px solid ${running ? "#1a56db" : searchRun.status === "done" ? "#1a7f37" : "#b42318"}` }}>
+          <strong>
+            {searchRun.kind === "reverify" ? "再確認" : "検索"} #{searchRun.runId}：
+            {searchRun.status === "queued"
+              ? workerOnline ? "受付済み（Macが取りかかるのを待っています）" : "受付済み（Macがオフラインのため待機中）"
+              : searchRun.status === "running" ? "実行中" : searchRun.status === "done" ? "完了" : searchRun.status === "canceled" ? "取り消し" : "エラー"}
+          </strong>
+          <div style={{ fontSize: 13, color: "#55617a", margin: "4px 0" }}>{searchRun.message || ""}</div>
           <div style={{ fontSize: 12, color: "#98a2b3" }} className="mono">
-            巡回 {searchRun.doneTasks || 0}/{searchRun.totalTasks || 0} ・ 照合 {searchRun.matched || 0} ・ 通知 {searchRun.notified || 0}
+            開始 {jst(searchRun.startedAt)} ／ 最初の結果 {jst(searchRun.firstResultAt)} ／ 終了 {jst(searchRun.finishedAt)}
+            {searchRun.stopReason ? ` ／ 区切り理由: ${STOP_LABEL[searchRun.stopReason] || searchRun.stopReason}` : ""}
+            {searchRun.queueRemaining != null ? ` ／ 未処理 ${searchRun.queueRemaining}件` : ""}
           </div>
         </div>
       )}
 
-      {searchRun && searchRun.status === "done" && (
-        <div className="card" style={{ borderLeft: "4px solid #1a7f37" }}>
-          <strong>検索完了</strong>
-          <div style={{ fontSize: 13, color: "#55617a", marginTop: 4 }}>
-            {searchRun.message || "検索が完了しました。"}
-          </div>
-        </div>
-      )}
-
-      {summary && (
-        <div className="card">
-          <strong>巡回結果</strong>
-          <pre className="json">{JSON.stringify(summary, null, 2)}</pre>
-        </div>
-      )}
-
+      <h2>再確認済み利益候補の通知</h2>
+      <p style={{ fontSize: 13, color: "#55617a" }}>
+        一致・在庫・仕入れ価格・費用がそろった候補だけを通知します。条件付き・要確認は <a href="/results">巡回結果</a> へ。
+        旧判定の通知は再判定で失効させました（<a href="/api/notifications?invalid=1" target="_blank" rel="noreferrer">失効理由の一覧</a>）。
+      </p>
       {loading ? (
         <div className="empty">読み込み中…</div>
-      ) : items.length === 0 ? (
-        <div className="card empty">
-          <p>
-            {showHidden
-              ? "非表示にした通知はありません。"
-              : "まだ利益商品の通知はありません。"}
-          </p>
-          {!showHidden && (
-            <p>
-              <a href="/tasks">巡回タスクを登録</a>して「今すぐ巡回」を押すと、
-              利益条件を満たす商品がここに表示されます。
-            </p>
-          )}
-        </div>
+      ) : !Array.isArray(items) || items.length === 0 ? (
+        <div className="card empty">現在、再確認済み利益候補の通知はありません。</div>
       ) : (
         items.map((it) => (
           <div className="card notif" key={it.id}>
-            {it.image_url || it.asin ? (
-              <img
-                className="thumb"
-                src={
-                  it.image_url ||
-                  `https://images-na.ssl-images-amazon.com/images/P/${it.asin}.09._SCLZZZZZZZ_.jpg`
-                }
-                alt=""
-                onError={(e) => {
-                  const img = e.currentTarget;
-                  if (it.asin && !img.dataset.fallback) {
-                    img.dataset.fallback = "1";
-                    img.src = `https://images-na.ssl-images-amazon.com/images/P/${it.asin}.09._SCLZZZZZZZ_.jpg`;
-                  }
-                }}
-              />
-            ) : (
-              <div className="thumb" />
-            )}
+            {it.image_url ? <img className="thumb" src={it.image_url} alt="" /> : <div className="thumb" />}
             <div className="body">
               <div className="meta">
-                <span className="badge">利益条件 達成</span>
-                {it.match_type === "jan" && (
-                  <span className="badge" style={{ background: "#e7f7ec", color: "#1a7f37" }}>
-                    JAN一致・確実
-                  </span>
-                )}
-                {it.match_type === "model" && (
-                  <span className="badge" style={{ background: "#e8f0fe", color: "#1a56db" }}>
-                    型番一致・ほぼ確実
-                  </span>
-                )}
-                {(it.match_type === "name" || !it.match_type) && (
-                  <span className="badge" style={{ background: "#fdecec", color: "#b42318" }}>
-                    名前のみ一致・要確認
-                  </span>
-                )}
-                {it.condition && (
-                  <span className={"badge" + (it.condition === "中古" ? " gray" : "")}>
-                    {it.condition === "中古" ? "中古（中古価格で比較）" : "新品"}
-                  </span>
-                )}
-                <span>{it.supplier_name || "仕入れ先不明"}</span>
-                <span>{it.found_at}</span>
+                <span className="badge">再確認済み利益候補</span>
+                <span>{it.supplier_name}</span>
+                <span>{jst(it.found_at)}</span>
               </div>
               <div className="pname">{it.product_name}</div>
-              {(it.match_type === "name" || !it.match_type) && (
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: "#b42318",
-                    background: "#fdecec",
-                    border: "1px solid #f5c2c0",
-                    borderRadius: 8,
-                    padding: "6px 10px",
-                    margin: "4px 0 6px",
-                    lineHeight: 1.5,
-                  }}
-                >
-                  ⚠ 商品名だけで一致した候補です。別商品（有線／無線・容量・型番違い）の恐れがあるため、
-                  <b>仕入れ前に必ずJAN（{it.jan || "商品コード"}）の一致を確認</b>してください。
-                </div>
-              )}
-              {it.amazon_title && (
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: "#55617a",
-                    margin: "2px 0 4px",
-                    lineHeight: 1.4,
-                  }}
-                >
-                  <span style={{ color: "#98a2b3" }}>Amazon商品名：</span>
-                  {it.amazon_title}
-                </div>
-              )}
               <div className="subinfo">
-                <span className="mono">JAN: {it.jan || "-"}</span>
                 <span className="mono">ASIN: {it.asin || "-"}</span>
-                {it.source_url && (
-                  <a href={it.source_url} target="_blank" rel="noreferrer">
-                    仕入れ元
-                  </a>
-                )}
-                {it.product_url && (
-                  <a href={it.product_url} target="_blank" rel="noreferrer">
-                    Amazon
-                  </a>
-                )}
+                {it.source_url && <a href={it.source_url} target="_blank" rel="noreferrer">仕入れ先</a>}
+                {it.product_url && <a href={it.product_url} target="_blank" rel="noreferrer">Amazon</a>}
+                <a href="/results">詳細・再確認</a>
               </div>
             </div>
             <div className="figures">
-              {it.condition && (
-                <div className="small-figures mono" style={{ marginBottom: 2 }}>
-                  Amazon{it.condition}価格
-                </div>
-              )}
               <div className="amazon-price mono">{yen(it.amazon_price)}</div>
-              <div className="profit mono">
-                +{yen(it.profit)}（{it.profit_rate}%）
-              </div>
-              <div className="small-figures mono">
-                仕入 {yen(it.buy_price)} / 手数料 {yen(it.fees)}
-                <br />
-                販売動向(30日) {it.monthly_sales}
-              </div>
-              <button
-                className="btn ghost small"
-                style={{ marginTop: 8 }}
-                onClick={() => hide(it.id)}
-              >
-                {showHidden ? "再表示" : "非表示"}
-              </button>
+              <div className="profit mono">+{yen(it.profit)}（{it.profit_rate}%・見込み）</div>
+              <div className="small-figures mono">仕入 {yen(it.buy_price)} / 費用 {yen(it.fees)}</div>
             </div>
           </div>
         ))

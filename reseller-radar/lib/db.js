@@ -1,6 +1,7 @@
 import { createClient } from "@libsql/client";
 import path from "path";
 import fs from "fs";
+import { runMigrations } from "./migrations.mjs";
 
 // 本番（Vercel）は Turso のクラウドDBに接続する。
 //   TURSO_DATABASE_URL … 例: libsql://xxxx.turso.io
@@ -383,6 +384,21 @@ async function init() {
   await renameSuppliers();
   await ensureExtraSuppliers();
   await removeRetiredSuppliers();
+
+  // 版番号つきマイグレーション（2026-09-25〜）。settings.schema_version に適用済みの版を残す。
+  await runMigrations(c, {
+    addColumnIfMissing,
+    getVersion: async () => {
+      const r = await c.execute("SELECT value FROM settings WHERE key = 'schema_version'");
+      return r.rows.length ? r.rows[0][0] : 0;
+    },
+    setVersion: async (v) => {
+      await c.execute({
+        sql: "INSERT INTO settings (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        args: [String(v)],
+      });
+    },
+  });
 }
 
 // すでに存在する列を足そうとするとエラーになるので、無いときだけ追加する。
@@ -405,12 +421,9 @@ async function addColumnIfMissing(table, column, type) {
 async function seedSettings() {
   const c = rawClient();
   const defaults = {
-    keepa_key: "",
     notify_email: "",
     smtp_host: "",
     smtp_port: "587",
-    smtp_user: "",
-    smtp_pass: "",
     include_fees: "1",
     referral_rate: "10",
     fba_fee: "450",
@@ -706,19 +719,46 @@ export async function getAllSettings() {
 // 「見つからなかった」結果もためておく（無駄な再照合を防ぐため）。
 const KEEPA_CACHE_TTL_HOURS = 6;
 
+// Keepa の実消費（応答の tokensConsumed）とキャッシュ命中をプロセス内で数え、
+// flushKeepaUsage() で日別表 keepa_usage_daily へ足し込む（2026-09-25〜・推定ではなく実測）。
+export const keepaCounters = { calls: 0, tokens: 0, hits: 0, misses: 0 };
+export function recordKeepaCall(tokensConsumed) {
+  keepaCounters.calls++;
+  const t = Number(tokensConsumed);
+  if (Number.isFinite(t) && t > 0) keepaCounters.tokens += t;
+}
+export async function flushKeepaUsage() {
+  const c = { ...keepaCounters };
+  if (!c.calls && !c.hits && !c.misses) return c;
+  keepaCounters.calls = keepaCounters.tokens = keepaCounters.hits = keepaCounters.misses = 0;
+  await run(
+    `INSERT INTO keepa_usage_daily (day, calls, tokens_consumed, cache_hits, cache_misses, updated_at)
+     VALUES (date('now','+9 hours'), ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(day) DO UPDATE SET calls = calls + excluded.calls, tokens_consumed = tokens_consumed + excluded.tokens_consumed,
+       cache_hits = cache_hits + excluded.cache_hits, cache_misses = cache_misses + excluded.cache_misses, updated_at = excluded.updated_at`,
+    [c.calls, c.tokens, c.hits, c.misses]
+  );
+  return c;
+}
+
 export async function getKeepaCache(cacheKey) {
   const row = await get(
     "SELECT result_json, found_at FROM keepa_cache WHERE cache_key = ?",
     [cacheKey]
   );
-  if (!row) return undefined; // 未キャッシュ
+  if (!row) {
+    keepaCounters.misses++;
+    return undefined; // 未キャッシュ
+  }
   // 期限切れ判定
   const foundAt = new Date((row.found_at || "").replace(" ", "T") + "Z");
   const ageMs = Date.now() - foundAt.getTime();
   if (isFinite(ageMs) && ageMs > KEEPA_CACHE_TTL_HOURS * 3600 * 1000) {
+    keepaCounters.misses++;
     return undefined; // 古いので使わない
   }
   try {
+    keepaCounters.hits++;
     return JSON.parse(row.result_json); // null（見つからず）も有効な値として返る
   } catch (_) {
     return undefined;

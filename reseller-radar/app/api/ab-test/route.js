@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth.mjs";
 import { NextResponse } from "next/server";
 import { abTestStatus, aggregate7day, AB_WINDOW_DAYS } from "@/lib/ab-test.mjs";
 
@@ -9,7 +10,9 @@ export const maxDuration = 30;
 //   ・windowDays… 集計対象の日数（既定7日）
 //   ・rows      … engine_mode 別の集計（データが無いモードは出さない）
 //   データが無い期間は 0 ではなく空配列で返す（取れない値を捏造しない）。
-export async function GET() {
+export async function GET(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const status = await abTestStatus();
   const agg = await aggregate7day({ windowDays: AB_WINDOW_DAYS });
   return NextResponse.json({

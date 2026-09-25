@@ -107,3 +107,50 @@ test("stripPromo 空文字・null耐性", () => {
   assert.equal(stripPromo(null), "");
   assert.equal(stripPromo(undefined), "");
 });
+
+// ── 2026-09-25 監査で見つかった実例の回帰試験 ──
+import { cleanPriceText, stripThresholds, stripReferencePrices } from "../lib/price-clean.mjs";
+function pick2(t) {
+  const s = cleanPriceText(t);
+  const ms = [...s.matchAll(/[¥￥]\s?(\d{3,7})|(\d{3,7})\s?円/g)].map((m) => parseInt(m[1] || m[2], 10)).filter((n) => n >= 200);
+  return ms.length ? ms[0] : null;
+}
+
+test("実例: コルセア電源のカード『3,980円以上送料無料』を仕入れ値にしない（実価格20,922円）", () => {
+  assert.equal(pick2("CORSAIR RM850x 3,980円以上送料無料 20,922円"), 20922);
+  assert.equal(pick2("3980円以上で送料無料 ¥16,910"), 16910);
+  assert.equal(pick2("送料無料ライン3,980円 16,880円（税込）"), 16880);
+});
+
+test("送料無料ラインしか金額が無ければ null（仕入れ値を作らない）", () => {
+  assert.equal(pick2("3,980円以上送料無料"), null);
+  assert.equal(pick2("あと500円で送料無料"), null);
+});
+
+test("実例: 『200円オフ』『クーポンで1900円オフ』『最大3000円CP』を仕入れ値にしない", () => {
+  assert.equal(pick2("【9月1日ー9月15日まで200円オフ】JBL PARTYBOX 29,800円"), 29800);
+  assert.equal(pick2("【クーポンで1900円オフ】掃除機 Orage C33 9,980円"), 9980);
+  assert.equal(pick2("◆最大3000円CP＋P3倍！！バルミューダ 49,500円"), 49500);
+  assert.equal(pick2("【最大1,000円オフクーポン発行中】トランセンド 8,980円"), 8980);
+});
+
+test("分割月額を仕入れ値にしない", () => {
+  assert.equal(pick2("月々1,200円×24回 28,800円"), 28800);
+});
+
+test("参考価格・定価・メーカー希望小売価格を仕入れ値にしない", () => {
+  assert.equal(pick2("参考価格：¥19,800 販売価格 ¥12,800"), 12800);
+  assert.equal(pick2("メーカー希望小売価格 35,000円 当店価格 27,500円"), 27500);
+  assert.equal(pick2("定価 5,500円（税込）"), null);
+  assert.ok(!/19,800/.test(stripReferencePrices("参考価格：¥19,800")));
+});
+
+test("関連商品・おすすめ商品の価格を仕入れ値にしない", () => {
+  assert.equal(pick2("こちらもおすすめ 別商品 1,980円"), null);
+});
+
+test("○円以上の条件表記は除去しても本体価格は壊さない", () => {
+  const out = stripThresholds("本体 12,800円 5,000円以上購入でポイント2倍");
+  assert.ok(out.includes("12,800円"));
+  assert.ok(!/5,000/.test(out));
+});

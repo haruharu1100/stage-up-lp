@@ -9,13 +9,14 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test scripts/test-matching.mjs scripts/test-identifiers.mjs scripts/test-price-risk.mjs scripts/test-profit.mjs scripts/test-keepa-fees.mjs scripts/test-offer-dedup.mjs scripts/test-run-metrics.mjs scripts/test-price-clean.mjs scripts/test-search-runs.mjs scripts/test-product-catalog.mjs scripts/test-explore-routes.mjs scripts/test-search-budget.mjs scripts/test-ab-test.mjs scripts/test-spapi-fees.mjs",
-    "backtest": "node scripts/backtest-findings.mjs"
+    "test": "node --test scripts/test-matching.mjs scripts/test-identifiers.mjs scripts/test-price-risk.mjs scripts/test-profit.mjs scripts/test-keepa-fees.mjs scripts/test-offer-dedup.mjs scripts/test-run-metrics.mjs scripts/test-price-clean.mjs scripts/test-search-runs.mjs scripts/test-product-catalog.mjs scripts/test-explore-routes.mjs scripts/test-search-budget.mjs scripts/test-ab-test.mjs scripts/test-spapi-fees.mjs scripts/test-category-filter.mjs scripts/test-price-crosscheck.mjs scripts/test-hardening-20260925.mjs",
+    "backtest": "node scripts/backtest-findings.mjs",
+    "gate-test": "node scripts/test-gate.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",
     "cheerio": "^1.0.0",
-    "next": "14.2.5",
+    "next": "14.2.35",
     "nodemailer": "^6.9.14",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

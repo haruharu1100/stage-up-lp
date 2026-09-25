@@ -13,7 +13,7 @@ import { getSetting } from "../lib/db.js";
 const MAX_CALLS = 8; // ← ハード上限。これを超える通信は物理的に停止。
 let calls = 0;
 
-const KEY = ((await getSetting("keepa_key")) || process.env.KEEPA_KEY || "").trim();
+const KEY = (process.env.KEEPA_KEY || "").trim();
 if (!KEY) {
   console.error("Keepaキー未取得。停止。");
   process.exit(1);

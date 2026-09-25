@@ -1,7 +1,10 @@
+import { requireAdmin } from "@/lib/auth.mjs";
 import { NextResponse } from "next/server";
 import { all, run, batch } from "@/lib/db";
 
-export async function GET() {
+export async function GET(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const rows = await all(
     `SELECT t.*, s.name AS supplier_name
      FROM tasks t LEFT JOIN suppliers s ON s.id = t.supplier_id
@@ -11,6 +14,8 @@ export async function GET() {
 }
 
 export async function POST(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const b = await req.json();
   if (!b.name || !b.url) {
     return NextResponse.json({ error: "タスク名と監視URLは必須です。" }, { status: 400 });
@@ -39,6 +44,8 @@ export async function POST(req) {
 }
 
 export async function PUT(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const b = await req.json();
   if (!b.id) {
     return NextResponse.json({ error: "idが必要です。" }, { status: 400 });
@@ -73,6 +80,8 @@ export async function PUT(req) {
 }
 
 export async function DELETE(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
   if (!id) {

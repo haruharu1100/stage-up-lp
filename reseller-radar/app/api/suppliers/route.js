@@ -1,7 +1,10 @@
+import { requireAdmin } from "@/lib/auth.mjs";
 import { NextResponse } from "next/server";
 import { get, all, run } from "@/lib/db";
 
-export async function GET() {
+export async function GET(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const rows = await all(
     "SELECT * FROM suppliers ORDER BY is_preset DESC, id ASC"
   );
@@ -9,6 +12,8 @@ export async function GET() {
 }
 
 export async function POST(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const b = await req.json();
   if (!b.name) {
     return NextResponse.json({ error: "名称は必須です。" }, { status: 400 });
@@ -33,6 +38,8 @@ export async function POST(req) {
 }
 
 export async function PUT(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const b = await req.json();
   if (!b.id) {
     return NextResponse.json({ error: "idが必要です。" }, { status: 400 });
@@ -66,6 +73,8 @@ export async function PUT(req) {
 }
 
 export async function DELETE(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
   if (!id) {

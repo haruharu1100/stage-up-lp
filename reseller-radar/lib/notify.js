@@ -5,8 +5,8 @@ import { getSetting } from "./db.js";
 export async function sendNotificationEmail(taskName, items) {
   const host = ((await getSetting("smtp_host")) || "").trim();
   const to = ((await getSetting("notify_email")) || "").trim();
-  const user = ((await getSetting("smtp_user")) || "").trim();
-  const pass = (await getSetting("smtp_pass")) || "";
+  const user = (process.env.SMTP_USER || "").trim(); // 秘密は環境変数のみ
+  const pass = process.env.SMTP_PASS || "";
   const port = parseInt((await getSetting("smtp_port")) || "587", 10);
 
   if (!host || !to) {

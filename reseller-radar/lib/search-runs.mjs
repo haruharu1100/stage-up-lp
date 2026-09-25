@@ -94,8 +94,25 @@ export async function getLatestRun() {
 
 // 依頼を投入する。二重実行防止：すでに実行中の依頼があればそれを使い回す（新規作成しない）。
 //   ＝二重クリック・cron・定期巡回の重複投入を1件に束ねる。
-export async function enqueueSearchRun({ source = "ui", mode = "new" } = {}) {
-  const active = await getActiveRun();
+export async function enqueueSearchRun({ source = "ui", mode = "new", kind = "search", target = null } = {}) {
+  // 再確認（kind=reverify）は検索と独立して積めるが、同じ対象の二重投入は束ねる。
+  if (kind === "reverify") {
+    const tj = JSON.stringify(target || {});
+    const dupR = await get(
+      "SELECT id, status FROM search_runs WHERE kind = 'reverify' AND target_json = ? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1",
+      [tj]
+    );
+    if (dupR) return { runId: dupR.id, reused: true, status: dupR.status };
+    const r = await run(
+      `INSERT INTO search_runs (status, mode, source, kind, target_json, idempotency_key, created_at)
+       VALUES ('queued', 'new', ?, 'reverify', ?, ?, datetime('now'))`,
+      [source, tj, `reverify:${tj}`]
+    );
+    return { runId: r.lastId, reused: false, status: RUN_STATUS.QUEUED };
+  }
+  const active = await get(
+    `SELECT * FROM search_runs WHERE status IN ('queued','running') AND COALESCE(kind,'search') = 'search' ORDER BY created_at DESC LIMIT 1`
+  );
   if (active) return { runId: active.id, reused: true, status: active.status };
 
   const key = idempotencyKeyFor(source);
@@ -176,6 +193,8 @@ function progressPairs(patch = {}) {
     "notified",
     "message",
     "errors_json",
+    "stop_reason",
+    "queue_remaining",
   ];
   const out = [];
   for (const k of allow) {
@@ -208,10 +227,17 @@ export async function failRun(id, owner, message) {
 }
 
 export async function cancelRun(id) {
+  // 実行中ならワーカーへ中止を依頼（次の1件の前で止まり、それまでの結果は保存済み）。
+  await run("UPDATE search_runs SET cancel_requested = 1 WHERE id = ? AND status = 'running'", [id]);
   await run(
-    "UPDATE search_runs SET status='canceled', finished_at=datetime('now') WHERE id=? AND status IN ('queued','running')",
+    "UPDATE search_runs SET status='canceled', finished_at=datetime('now') WHERE id=? AND status = 'queued'",
     [id]
   );
+}
+
+export async function isCancelRequested(id) {
+  const r = await get("SELECT cancel_requested, status FROM search_runs WHERE id = ?", [id]);
+  return Boolean(r && (Number(r.cancel_requested) === 1 || r.status === "canceled"));
 }
 
 // 画面表示用に、依頼の要約＋進捗％を返す。
@@ -228,6 +254,11 @@ export async function summarizeRun(run) {
     matched: run.matched,
     saved: run.saved,
     notified: run.notified,
+    kind: run.kind || "search",
+    stopReason: run.stop_reason || null,
+    queueRemaining: run.queue_remaining != null ? run.queue_remaining : null,
+    firstResultAt: run.first_result_at || null,
+    cancelRequested: Number(run.cancel_requested || 0) === 1,
     percent: progressPercent(run),
     message: run.message || null,
     heartbeatAt: run.heartbeat_at || null,

@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth.mjs";
 import { NextResponse } from "next/server";
 import {
   enqueueSearchRun,
@@ -7,6 +8,7 @@ import {
   summarizeRun,
   isOneClickEnabled,
   getSearchEngineMode,
+  cancelRun,
 } from "@/lib/search-runs";
 
 export const runtime = "nodejs";
@@ -16,6 +18,8 @@ export const maxDuration = 30;
 //   実処理はMac常駐ワーカーが行う＝ブラウザを閉じても検索は継続する。
 //   二重クリック/cron/定期巡回の重複投入は enqueue 側で1件に束ねる（排他）。
 export async function POST(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const enabled = await isOneClickEnabled();
   if (!enabled) {
     // 機能フラグOFF＝旧経路へ戻す指示。UIは従来の手動巡回にフォールバックする。
@@ -38,6 +42,8 @@ export async function POST(req) {
 // GET /api/search?id=123 … 依頼の進捗を返す（idなしなら実行中→最新の順で返す）。
 //   画面はこれをポーリングして進捗バー＆状態を表示する（候補自体は /api/findings で取得）。
 export async function GET(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
   let run = null;
@@ -48,4 +54,15 @@ export async function GET(req) {
   }
   if (!run) return NextResponse.json({ run: null });
   return NextResponse.json({ run: await summarizeRun(run) });
+}
+
+// DELETE /api/search?id=123 … 検索を取り消す（実行中なら次の1件の前で止まる。結果は保存済み）。
+export async function DELETE(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
+  const { searchParams } = new URL(req.url);
+  const id = Number(searchParams.get("id") || 0);
+  if (!id) return NextResponse.json({ error: "id が必要です。" }, { status: 400 });
+  await cancelRun(id);
+  return NextResponse.json({ run: await summarizeRun(await getRun(id)) });
 }

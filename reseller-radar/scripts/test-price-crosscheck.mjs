@@ -40,7 +40,9 @@ test("microdata [itemprop=price] の content を読む", () => {
   assert.equal(extractOfferPrice(html), 6980);
 });
 
-test("JSON-LD offers に複数価格があれば最安の妥当値を採る", () => {
+// 2026-09-25 仕様変更：価格が食い違う（バリエーション幅・関連商品混入）ときは最安を採らず未確定(null)。
+//   安い色/容量の価格を対象商品の仕入れ値と誤認する事故を防ぐ（Ver3.0 §7・受入試験「安い色だけ5,000円」）。
+test("JSON-LD offers の価格が食い違えば未確定(null)＝最安を採らない", () => {
   const html = `<html><head>
     <script type="application/ld+json">
     {"@type":"Product","offers":[
@@ -48,6 +50,11 @@ test("JSON-LD offers に複数価格があれば最安の妥当値を採る", ()
       {"@type":"Offer","price":"57800"}
     ]}
     </script></head><body>x</body></html>`;
+  assert.equal(extractOfferPrice(html), null);
+});
+
+test("同じ価格の offers が複数あるだけならその価格", () => {
+  const html = `<script type="application/ld+json">{"@type":"Product","offers":[{"price":"57800"},{"price":"57800"}]}</script>`;
   assert.equal(extractOfferPrice(html), 57800);
 });
 

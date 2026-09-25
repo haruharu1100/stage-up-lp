@@ -112,3 +112,26 @@ test("医薬部外品(薬用シャンプー等)は除外しない＝販売可", 
 test("たばこは除外", () => {
   assert.equal(classifyRestrictedFood({ title: "加熱式たばこ 専用スティック", categoryTree: ["食品・飲料・お酒", "たばこ"] }).excluded, true);
 });
+
+// ── 2026-09-25 監査の実例：器具・家電・容器を食品として誤除外しない（規制カテゴリ自体は維持） ──
+const classifyRestrictedCategory = classifyRestrictedFood;
+test("コーヒーメーカー・コーヒーミル（家電）は食品として除外しない", () => {
+  const r = classifyRestrictedCategory({ title: "デロンギ 全自動コーヒーマシン", categoryTree: ["ホーム＆キッチン", "キッチン家電", "コーヒーメーカー・コーヒーミル"] });
+  assert.equal(r.excluded, false);
+});
+test("水筒・ドリンクウェアは食品として除外しない", () => {
+  const r = classifyRestrictedCategory({ title: "サーモス 真空断熱ケータイマグ", categoryTree: ["ホーム＆キッチン", "キッチン用品・食器", "水筒・ドリンクウェア"] });
+  assert.equal(r.excluded, false);
+});
+test("コーヒー豆（食品・飲料）は従来どおり除外する", () => {
+  const r = classifyRestrictedCategory({ title: "UCC ゴールドスペシャル 粉", categoryTree: ["食品・飲料・お酒", "コーヒー", "レギュラーコーヒー"] });
+  assert.equal(r.excluded, true);
+});
+test("サプリ（栄養補助食品）は従来どおり除外する", () => {
+  const r = classifyRestrictedCategory({ title: "DHA EPA 90粒", categoryTree: ["ドラッグストア", "栄養補助食品"] });
+  assert.equal(r.excluded, true);
+});
+test("英字の成分名は単語一致のみ（repair に epa は含めない）", () => {
+  assert.equal(classifyRestrictedCategory({ title: "iPhone Repair Kit" }).excluded, false);
+  assert.equal(classifyRestrictedCategory({ title: "ディアナチュラ EPA×DHA" }).excluded, true);
+});

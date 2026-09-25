@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth.mjs";
 import { NextResponse } from "next/server";
 import {
   getProductByAsin,
@@ -16,6 +17,8 @@ export const maxDuration = 30;
 //   ・cheapest  … 現時点の最安（在庫あり優先）
 //   ・history   … 指定オファー(offerId)の値動き（省略時は最安店の履歴）
 export async function GET(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   const { searchParams } = new URL(req.url);
   const asin = (searchParams.get("asin") || "").trim();
   if (!asin) {

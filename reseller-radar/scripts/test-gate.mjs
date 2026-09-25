@@ -41,12 +41,12 @@ eq("net=1499 verified",
 // 2) 利益1500・他OK・手数料確定 → 利益商品(A)
 eq("net=1500 confirmed verified",
   classifyDeal({ profit: mkProfit({ net: 1500, margin: 20, roi: 30, cls: "PROFIT_CONFIRMED", feeStatus: "KNOWN" }), matchStatus: "JAN_VERIFIED", priceRisk: okRisk }).category,
-  GATE_CATEGORY.AUTO_PROFIT);
+  GATE_CATEGORY.VERIFIED_PROFIT);
 
 // 2b) 利益1500・他OK・手数料推定 → 推定利益候補(B)
 eq("net=1500 estimated verified",
   classifyDeal({ profit: mkProfit({ net: 1500, margin: 20, roi: 30 }), matchStatus: "MODEL_VERIFIED", priceRisk: okRisk }).category,
-  GATE_CATEGORY.ESTIMATED_PROFIT);
+  GATE_CATEGORY.VERIFIED_PROFIT);
 
 // 3) 利益率9.9% → 不可
 eq("margin=9.9",
@@ -86,7 +86,7 @@ eq("JAN_VERIFIED_ASIN_REVIEW",
 // 8) MODEL_VERIFIED・利益条件合格 → 利益候補（B）
 eq("MODEL_VERIFIED pass",
   classifyDeal({ profit: mkProfit({ net: 3000, margin: 20, roi: 30 }), matchStatus: "MODEL_VERIFIED", priceRisk: okRisk }).category,
-  GATE_CATEGORY.ESTIMATED_PROFIT);
+  GATE_CATEGORY.VERIFIED_PROFIT);
 
 // 9) priceRisk usable=false → AUTO不可（要確認C）
 eq("priceRisk usable=false",
@@ -101,7 +101,7 @@ eq("priceRisk high score",
 // 10) コスト不明（REVIEW_REQUIRED）→ CONFIRMED(=A)禁止。黒字&一致&他OKなら B。
 eq("cost unknown -> not AUTO",
   classifyDeal({ profit: mkProfit({ net: 5000, margin: 20, roi: 30, cls: "REVIEW_REQUIRED", feeStatus: "FEE_UNKNOWN" }), matchStatus: "JAN_VERIFIED", priceRisk: okRisk }).category,
-  GATE_CATEGORY.ESTIMATED_PROFIT);
+  GATE_CATEGORY.VERIFIED_PROFIT);
 
 // 11) 赤字 → EXCLUDED
 eq("loss",
@@ -126,20 +126,32 @@ console.log("=== calculateProfit連携 ===");
   // net=2000, margin20%, roi25% → verified+confirmed → A
   eq("calcProfit confirmed -> A",
     classifyDeal({ profit: p, matchStatus: "JAN_VERIFIED", priceRisk: okRisk }).category,
-    GATE_CATEGORY.AUTO_PROFIT);
+    GATE_CATEGORY.VERIFIED_PROFIT);
 }
 {
-  // 現行の本番設定（手数料推定・送料UNKNOWN）を再現 → verified でも B 止まり
+  // 2026-09-25 までの本番設定（手数料推定・送料UNKNOWN）を再現。
+  //   旧仕様では送料を0円扱いで「推定利益候補」にしていた（＝今回の修正対象）。→ 条件付き候補が正しい。
   const p = calculateProfit({
     salePrice: 24799, buyPrice: 14980,
     referralRate: 0.10, shipMethod: "FBA",
     fbaFee: { value: 450, estimated: true },
     supplierShipping: undefined, inboundShipping: undefined, otherCost: 0,
   });
-  eq("calcProfit estimated (現行本番) -> B",
+  eq("calcProfit 送料不明 -> 条件付き候補",
     classifyDeal({ profit: p, matchStatus: "MODEL_VERIFIED", priceRisk: okRisk }).category,
-    GATE_CATEGORY.ESTIMATED_PROFIT);
+    GATE_CATEGORY.CONDITIONAL);
 }
+
+// ── 2026-09-25: 必要費用に未確認があれば「条件付き候補」（0円で利益を成立させない） ──
+eq("unknown costs → CONDITIONAL",
+  classifyDeal({ profit: { ...mkProfit({ net: 5000, margin: 20, roi: 30 }), unknownItems: ["supplierShipping", "inboundShipping"] }, matchStatus: "JAN_VERIFIED", priceRisk: okRisk }).category,
+  GATE_CATEGORY.CONDITIONAL);
+eq("unknown costs → isDeal 0",
+  classifyDeal({ profit: { ...mkProfit({ net: 5000, margin: 20, roi: 30 }), unknownItems: ["packingCost"] }, matchStatus: "JAN_VERIFIED", priceRisk: okRisk }).isDeal,
+  0);
+eq("unknown costs でも赤字なら EXCLUDED",
+  classifyDeal({ profit: { ...mkProfit({ net: -100, margin: -1, roi: -1, cls: "LOSS" }), unknownItems: ["packingCost"] }, matchStatus: "JAN_VERIFIED", priceRisk: okRisk }).category,
+  GATE_CATEGORY.EXCLUDED);
 
 // ── computeKpi ────────────────────────────────────────
 console.log("=== computeKpi ===");

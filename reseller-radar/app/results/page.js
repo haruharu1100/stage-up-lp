@@ -3,275 +3,256 @@
 import { useEffect, useState } from "react";
 
 function yen(n) {
-  return "¥" + (Number(n) || 0).toLocaleString("ja-JP");
+  return n == null ? "—" : "¥" + (Number(n) || 0).toLocaleString("ja-JP");
 }
-
-// display_category（合否ゲートの判定区分）を表示側の3区分に正規化する。
-// 旧データ（display_category が無い）は安全側に倒し、is_deal=1でも「要確認」に入れる。
-function bucketOf(it) {
-  const c = it.display_category;
-  // 出品規制（食品/サプリ/酒/医薬/たばこ）や赤字判定は表示しない。
-  if (c === "EXCLUDED") return null;
-  if (c === "AUTO_PROFIT" || c === "ESTIMATED_PROFIT" || c === "MANUAL_REVIEW") return c;
-  return "MANUAL_REVIEW";
+function jst(s) {
+  if (!s) return "—";
+  const d = new Date(String(s).includes("T") ? s : String(s).replace(" ", "T") + "Z");
+  return isNaN(d) ? s : d.toLocaleString("ja-JP", { hour12: false });
 }
 
 const SECTIONS = [
   {
-    key: "AUTO_PROFIT",
-    title: "利益商品",
+    key: "VERIFIED_PROFIT",
+    title: "再確認済み利益候補",
     lead:
-      "商品一致（JAN／型番で実照合）・利益条件（利益1,500円以上／利益率10%以上／ROI15%以上）・" +
-      "値崩れ耐性（価格-10%でも手数料+500円でも黒字）・値崩れリスクの全てを満たした商品です。",
-    badge: { bg: "#e7f7ec", color: "#1a7f37", label: "利益商品（全条件クリア）" },
-    empty:
-      "現在0件です。手数料を実額で確定できるSP-API未接続の間は、条件を満たしても" +
-      "「推定利益候補」に留まります（下の枠をご覧ください）。",
+      "商品一致（JAN／型番）・在庫あり・仕入れ価格（公式APIまたは構造化データ）・必要費用（確認済み or 根拠付き見積）がそろい、" +
+      "利益1,500円以上／利益率10%以上／ROI15%以上／価格-10%・手数料+500円でも黒字を満たした商品です。",
+    color: "#1a7f37",
+    bg: "#e7f7ec",
+    empty: "現在0件です。",
   },
   {
-    key: "ESTIMATED_PROFIT",
-    title: "推定利益候補",
+    key: "CONDITIONAL",
+    title: "条件付き候補",
     lead:
-      "商品一致・利益条件・値崩れ耐性は満たしています。ただしAmazon手数料が" +
-      "推定値（SP-API未接続）のため「確定利益」ではありません。仕入れ前に手数料をご確認ください。",
-    badge: { bg: "#e8f0fe", color: "#1a56db", label: "推定利益候補（手数料は推定）" },
+      "数字は条件を満たしますが、必要な費用（仕入送料・納品送料・梱包費・返品/保管引当）や在庫に未確認が残っています。" +
+      "表示の利益は「未確認の費用を0円とした上限」です。設定画面で費用の見積を入れるか、仕入れ前にご自身で確認してください。",
+    color: "#9a6700",
+    bg: "#fff8e5",
     empty: "現在0件です。",
   },
   {
     key: "MANUAL_REVIEW",
     title: "要確認",
     lead:
-      "利益の数字は出ていますが、商品一致が未確認（名前・属性だけの一致）または" +
-      "値崩れリスクが高い/判定データ不足の候補です。別商品を掴んでいる恐れがあるため、" +
-      "仕入れ前に必ずAmazon側のJAN／型番が一致するかご自身で確認してください。",
-    badge: { bg: "#fdecec", color: "#b42318", label: "要確認（一致・値崩れが未確認）" },
+      "商品一致・商品状態（箱破損/アウトレット/並行輸入/予約など）・バリエーション・値崩れのいずれかが未確認です。別商品や状態違いの恐れがあります。",
+    color: "#b42318",
+    bg: "#fdecec",
     empty: "現在0件です。",
   },
 ];
 
-function DealCard({ it, bucket }) {
-  const plus = it.profit >= 0;
-  const isReview = bucket === "MANUAL_REVIEW";
-  return (
-    <div className={"deal-card" + (isReview ? "" : " deal")}>
-      {it.image_url || it.asin ? (
-        <img
-          className="thumb"
-          src={
-            it.image_url ||
-            `https://images-na.ssl-images-amazon.com/images/P/${it.asin}.09._SCLZZZZZZZ_.jpg`
-          }
-          alt=""
-          onError={(e) => {
-            const img = e.currentTarget;
-            if (it.asin && !img.dataset.fallback) {
-              img.dataset.fallback = "1";
-              img.src = `https://images-na.ssl-images-amazon.com/images/P/${it.asin}.09._SCLZZZZZZZ_.jpg`;
-            }
-          }}
-        />
-      ) : (
-        <div className="thumb empty-thumb">画像なし</div>
-      )}
+const COST_LABEL = {
+  supplierShipping: "仕入送料",
+  inboundShipping: "納品送料",
+  packing: "梱包費",
+  allowance: "返品・保管・値下がり引当",
+  referralFee: "販売手数料",
+  fbaFee: "FBA手数料",
+};
+const STATUS_LABEL = { KNOWN: "確認済み", ESTIMATED: "見積", UNKNOWN: "未確認", NOT_APPLICABLE: "対象外" };
 
+function Detail({ id, onReverified }) {
+  const [data, setData] = useState(null);
+  const [rv, setRv] = useState(null);
+  async function load() {
+    const r = await fetch(`/api/findings?id=${id}`);
+    setData(await r.json());
+  }
+  useEffect(() => {
+    load();
+  }, [id]);
+
+  async function reverify() {
+    setRv({ status: "queued", message: "再確認を依頼しました…" });
+    const r = await fetch("/api/reverify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ findingId: id }) });
+    const d = await r.json();
+    if (!r.ok) return setRv({ status: "error", message: d.error || "失敗しました" });
+    const runId = d.runId;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((z) => setTimeout(z, 3000));
+      const s = await (await fetch(`/api/search?id=${runId}`)).json();
+      setRv(s.run);
+      if (s.run && ["done", "error", "canceled"].includes(s.run.status)) break;
+    }
+    await load();
+    onReverified && onReverified();
+  }
+
+  if (!data) return <div style={{ fontSize: 12, color: "#55617a" }}>読み込み中…</div>;
+  if (data.error) return <div style={{ color: "#b42318" }}>{data.error}</div>;
+  const f = data.finding;
+  let costs = null;
+  try {
+    costs = f.cost_status_json ? JSON.parse(f.cost_status_json) : null;
+  } catch {}
+  return (
+    <div className="detail-box" style={{ borderTop: "1px solid #e4e7ec", marginTop: 8, paddingTop: 8, fontSize: 13 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <button className="btn small" onClick={reverify} disabled={rv && (rv.status === "queued" || rv.status === "running")}>
+          価格・在庫を再確認
+        </button>
+        {rv && <span style={{ fontSize: 12, color: "#55617a" }}>{rv.message || rv.status}</span>}
+      </div>
+      <table className="kv" style={{ marginTop: 8, borderCollapse: "collapse" }}>
+        <tbody>
+          <tr><th>仕入れ価格の出所</th><td>{f.price_source || "—"}（確認 {jst(f.supplier_observed_at)}）</td></tr>
+          <tr><th>在庫</th><td>{f.in_stock == null ? "未確認" : f.in_stock ? "あり" : "なし"}</td></tr>
+          <tr><th>Amazon価格</th><td>{yen(f.amazon_price)}（新品最安と30日平均の低い方・確認 {jst(f.amazon_observed_at || f.found_at)}）</td></tr>
+          <tr><th>需要（市場全体）</th><td>
+            Amazon表示の過去1か月の購入数: {f.market_monthly_sold != null ? `${f.market_monthly_sold}+` : "取得できず"}
+            ／ 30日間のランキング変動回数: {f.rank_drops_30 ?? "—"}（※販売個数ではない・自社の販売数ではない）
+          </td></tr>
+          <tr><th>商品一致</th><td>{f.match_status || "—"}{f.attribute_conflicts ? `（注意: ${f.attribute_conflicts}）` : ""}</td></tr>
+          <tr><th>状態の注意</th><td>{f.condition_flags || "なし"}</td></tr>
+          <tr><th>購入可能数量</th><td>{f.purchasable_qty ?? "不明（取得元から取れない）"}</td></tr>
+        </tbody>
+      </table>
+      {costs && (
+        <>
+          <div style={{ fontWeight: 600, marginTop: 8 }}>費用の内訳</div>
+          <table className="kv" style={{ borderCollapse: "collapse" }}>
+            <tbody>
+              {Object.entries(costs).map(([k, v]) =>
+                v ? (
+                  <tr key={k}>
+                    <th>{COST_LABEL[k] || k}</th>
+                    <td style={{ color: v.status === "UNKNOWN" ? "#b42318" : undefined }}>
+                      {STATUS_LABEL[v.status] || v.status}
+                      {v.amount != null ? ` ${yen(v.amount)}` : ""}
+                      {v.source ? `（${v.source}）` : ""}
+                    </td>
+                  </tr>
+                ) : null
+              )}
+            </tbody>
+          </table>
+        </>
+      )}
+      <div style={{ fontWeight: 600, marginTop: 8 }}>同じ商品の店舗オファー（{data.offers.length}件）</div>
+      <ul style={{ margin: "4px 0", paddingLeft: 18 }}>
+        {data.offers.map((o) => (
+          <li key={o.id}>
+            {o.supplier_name} {yen(o.buy_price)}（{o.display_category}{o.expired_at ? "・失効" : ""}）
+            {o.source_url && <> <a href={o.source_url} target="_blank" rel="noreferrer">開く</a></>}
+          </li>
+        ))}
+      </ul>
+      {data.history.length > 0 && (
+        <>
+          <div style={{ fontWeight: 600, marginTop: 8 }}>状態の履歴</div>
+          <ul style={{ margin: "4px 0", paddingLeft: 18, fontSize: 12 }}>
+            {data.history.map((h, i) => (
+              <li key={i}>{jst(h.decided_at)} {h.old_status || "—"} → {h.new_status}（{h.reason_code}）{h.reason_text}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <div style={{ fontSize: 12, color: "#55617a", marginTop: 6 }}>判定理由: {f.gate_reasons || "—"}</div>
+    </div>
+  );
+}
+
+function Card({ it, sec, onChanged }) {
+  const [open, setOpen] = useState(false);
+  const plus = Number(it.profit) >= 0;
+  return (
+    <div className="deal-card">
+      {it.image_url ? <img className="thumb" src={it.image_url} alt="" /> : <div className="thumb empty-thumb">画像なし</div>}
       <div className="deal-main">
         <div className="deal-top">
-          {it.match_status === "JAN_VERIFIED" && (
-            <span className="badge" style={{ background: "#e7f7ec", color: "#1a7f37" }}>
-              JAN一致・確実
-            </span>
-          )}
-          {it.match_status === "MODEL_VERIFIED" && (
-            <span className="badge" style={{ background: "#e8f0fe", color: "#1a56db" }}>
-              型番一致・ほぼ確実
-            </span>
-          )}
-          {it.match_status && it.match_status !== "JAN_VERIFIED" && it.match_status !== "MODEL_VERIFIED" && (
-            <span className="badge" style={{ background: "#fdecec", color: "#b42318" }}>
-              一致未確認
-            </span>
-          )}
-          {it.condition && (
-            <span className={"badge" + (it.condition === "中古" ? " gray" : "")}>
-              {it.condition === "中古" ? "中古（Amazon中古価格で比較）" : "新品"}
-            </span>
-          )}
+          <span className="badge" style={{ background: sec.bg, color: sec.color }}>{sec.title}</span>
           <span>{it.supplier_name || "仕入れ先不明"}</span>
-          {it.task_name && <span>／ {it.task_name}</span>}
+          {it.offer_count > 1 && <span>／ 同じ商品の店舗 {it.offer_count}件</span>}
         </div>
-
         <div className="deal-name">{it.product_name}</div>
-
-        {isReview && (
-          <div
-            style={{
-              fontSize: 12,
-              color: "#b42318",
-              background: "#fdecec",
-              border: "1px solid #f5c2c0",
-              borderRadius: 8,
-              padding: "6px 10px",
-              margin: "4px 0 8px",
-              lineHeight: 1.5,
-            }}
-          >
-            ⚠ これは<b>まだ利益商品ではありません</b>。{it.gate_reasons ? `理由：${it.gate_reasons}。` : ""}
-            <b>仕入れ前に必ずAmazon側のJAN（{it.jan || "商品コード"}）が一致するか確認</b>してください。
+        {it.amazon_title && <div style={{ fontSize: 12, color: "#55617a", margin: "2px 0 6px" }}>Amazon商品名：{it.amazon_title}</div>}
+        {it.display_category !== "VERIFIED_PROFIT" && it.gate_reasons && (
+          <div style={{ fontSize: 12, color: sec.color, background: sec.bg, borderRadius: 8, padding: "6px 10px", margin: "4px 0 8px" }}>
+            {it.gate_reasons}
           </div>
         )}
-
-        {bucket === "ESTIMATED_PROFIT" && (
-          <div
-            style={{
-              fontSize: 12,
-              color: "#1a56db",
-              background: "#eef4ff",
-              border: "1px solid #cddcff",
-              borderRadius: 8,
-              padding: "6px 10px",
-              margin: "4px 0 8px",
-              lineHeight: 1.5,
-            }}
-          >
-            ℹ Amazon手数料は<b>推定値</b>です（SP-API未接続）。実際の手数料で利益が変わる場合があります。
-          </div>
-        )}
-
-        {it.amazon_title && (
-          <div style={{ fontSize: 12, color: "#55617a", margin: "2px 0 6px", lineHeight: 1.4 }}>
-            <span style={{ color: "#98a2b3" }}>Amazon商品名：</span>
-            {it.amazon_title}
-          </div>
-        )}
-
-        <div className="deal-flow">
-          <span className="from">仕入れ {yen(it.buy_price)}</span>
-          <span className="arrow">→</span>
-          <span className="to">
-            Amazon（保守価格）{yen(it.amazon_price)}
-          </span>
-        </div>
-
         <div className="deal-sub">
           <span className="mono">JAN: {it.jan || "-"}</span>
           <span className="mono">ASIN: {it.asin || "-"}</span>
-          <span className="mono">販売動向(30日) {it.monthly_sales}</span>
           {it.roi != null && <span className="mono">ROI {it.roi}%</span>}
-          {it.price_risk_score != null && (
-            <span className="mono">値崩れリスク {it.price_risk_score}</span>
-          )}
+          <span className="mono">確認 {jst(it.supplier_observed_at)}</span>
         </div>
-
         <div className="deal-actions">
-          {it.source_url && (
-            <a className="btn small" href={it.source_url} target="_blank" rel="noreferrer">
-              商品ページを開く（購入）
-            </a>
-          )}
-          {it.product_url && (
-            <a className="btn secondary small" href={it.product_url} target="_blank" rel="noreferrer">
-              Amazonで見る
-            </a>
-          )}
+          {it.source_url && <a className="btn small" href={it.source_url} target="_blank" rel="noreferrer">仕入れ先を開く</a>}
+          {it.product_url && <a className="btn secondary small" href={it.product_url} target="_blank" rel="noreferrer">Amazonで見る</a>}
+          <button className="btn secondary small" onClick={() => setOpen((v) => !v)}>{open ? "詳細を閉じる" : "詳細"}</button>
         </div>
+        {open && <Detail id={it.id} onReverified={onChanged} />}
       </div>
-
       <div className="deal-figures">
         <div className="deal-prices">
-          <div className="pcol">
-            <div className="plabel">仕入れ価格</div>
-            <div className="pval">{yen(it.buy_price)}</div>
-          </div>
-          <div className="pcol">
-            <div className="plabel">Amazon（保守価格）</div>
-            <div className="pval amazon">{yen(it.amazon_price)}</div>
-          </div>
+          <div className="pcol"><div className="plabel">仕入れ価格</div><div className="pval">{yen(it.buy_price)}</div></div>
+          <div className="pcol"><div className="plabel">Amazon（保守価格）</div><div className="pval amazon">{yen(it.amazon_price)}</div></div>
         </div>
         <div className={"deal-profit" + (plus ? "" : " minus")}>
-          {plus ? "+" : ""}
-          {yen(it.profit)}
-          {bucket !== "AUTO_PROFIT" && <span style={{ fontSize: 12 }}>（推定）</span>}
+          {plus ? "+" : ""}{yen(it.profit)}
+          {it.display_category === "CONDITIONAL" && <span style={{ fontSize: 12 }}>（上限）</span>}
         </div>
         <div className={"deal-rate" + (plus ? "" : " minus")}>利益率 {it.profit_rate}%</div>
-        <div className="deal-fee">手数料 {yen(it.fees)} 込み（推定）</div>
+        <div className="deal-fee">費用 {yen(it.fees)}{it.unknown_costs ? "（未確認あり）" : ""}</div>
       </div>
     </div>
   );
 }
 
 export default function ResultsPage() {
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-
+  const [rows, setRows] = useState(null);
+  const [view, setView] = useState("active");
   async function load() {
-    setLoading(true);
-    const res = await fetch(`/api/findings`);
-    setItems(await res.json());
-    setLoading(false);
+    const r = await fetch(view === "expired" ? "/api/findings?view=expired" : "/api/findings");
+    setRows(await r.json());
   }
-
   useEffect(() => {
     load();
-  }, []);
-
-  const grouped = { AUTO_PROFIT: [], ESTIMATED_PROFIT: [], MANUAL_REVIEW: [] };
-  for (const it of items) {
-    const b = bucketOf(it);
-    if (b) grouped[b].push(it);
-  }
+  }, [view]);
 
   return (
     <div>
       <div className="page-head">
         <h1>巡回結果</h1>
-      </div>
-
-      <div className="notice">
-        巡回結果を<strong>3段階</strong>で表示します。①<strong>利益商品</strong>（全条件クリア）／
-        ②<strong>推定利益候補</strong>（手数料が推定）／③<strong>要確認</strong>（商品一致・値崩れが未確認）。
-        <br />
-        <strong>「誤った商品」「赤字の商品」を利益商品として出さない</strong>ことを最優先にしています。
-        利益・手数料は概算です（SP-API接続前は手数料が推定値）。仕入れ判断はご自身の確認のうえで行ってください。
-      </div>
-
-      {loading ? (
-        <div className="empty">読み込み中…</div>
-      ) : items.length === 0 ? (
-        <div className="card empty">
-          <p>まだ巡回結果はありません。</p>
-          <p>
-            <a href="/tasks">巡回タスク</a>で「今すぐ巡回」を押すと、
-            見つかった商品がここに一覧表示されます。
-          </p>
+        <div className="row-actions">
+          <button className="btn secondary small" onClick={() => setView(view === "active" ? "expired" : "active")}>
+            {view === "active" ? "失効した候補（理由つき）を見る" : "有効な候補に戻る"}
+          </button>
         </div>
-      ) : (
+      </div>
+      <div className="card" style={{ fontSize: 13, background: "#eef4ff" }}>
+        表示の利益はすべて<b>見込み</b>です（実際に売れた利益ではありません）。「需要」はAmazon市場全体の数字で、あなたの販売数ではありません。
+        ポイントは利益に含めていません。仕入れ直前に「詳細 → 価格・在庫を再確認」を押してください。
+      </div>
+      {rows == null && <p>読み込み中…</p>}
+      {rows && rows.error && <p style={{ color: "#b42318" }}>{rows.error}</p>}
+      {Array.isArray(rows) && view === "expired" && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>失効した候補（{rows.length}件）</h2>
+          <table className="kv">
+            <thead><tr><th>失効日時</th><th>商品</th><th>仕入れ</th><th>理由</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}><td>{jst(r.expired_at)}</td><td>{r.product_name}</td><td>{yen(r.buy_price)}</td><td style={{ fontSize: 12 }}>{r.status_reason_code}: {r.gate_reasons}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {Array.isArray(rows) && view === "active" &&
         SECTIONS.map((sec) => {
-          const list = grouped[sec.key] || [];
+          const list = rows.filter((r) => r.display_category === sec.key);
           return (
-            <section key={sec.key} style={{ marginTop: 28 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <h2 style={{ margin: 0, fontSize: 18 }}>{sec.title}</h2>
-                <span
-                  className="badge"
-                  style={{ background: sec.badge.bg, color: sec.badge.color }}
-                >
-                  {list.length}件
-                </span>
-              </div>
-              <p style={{ fontSize: 13, color: "#55617a", margin: "6px 0 12px", lineHeight: 1.6 }}>
-                {sec.lead}
-              </p>
-              {list.length === 0 ? (
-                <div className="card empty" style={{ fontSize: 13 }}>
-                  {sec.empty}
-                </div>
-              ) : (
-                list.map((it) => <DealCard key={it.id} it={it} bucket={sec.key} />)
-              )}
+            <section key={sec.key} style={{ marginBottom: 24 }}>
+              <h2 style={{ color: sec.color }}>{sec.title}（{list.length}件）</h2>
+              <p style={{ fontSize: 13, color: "#55617a" }}>{sec.lead}</p>
+              {list.length === 0 ? <p className="empty">{sec.empty}</p> : list.map((it) => <Card key={it.id} it={it} sec={sec} onChanged={load} />)}
             </section>
           );
-        })
-      )}
+        })}
     </div>
   );
 }

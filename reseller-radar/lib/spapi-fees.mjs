@@ -36,9 +36,9 @@ let _token = { value: null, expiresAt: 0 };
 export async function spapiConfig() {
   const enabled = ((await getSetting("feature_spapi_fees")) || "0") === "1";
   if (!enabled) return null;
-  const clientId = ((await getSetting("sp_client_id")) || process.env.SP_CLIENT_ID || "").trim();
-  const clientSecret = ((await getSetting("sp_client_secret")) || process.env.SP_CLIENT_SECRET || "").trim();
-  const refreshToken = ((await getSetting("sp_refresh_token")) || process.env.SP_REFRESH_TOKEN || "").trim();
+  const clientId = (process.env.SP_CLIENT_ID || "").trim(); // 秘密は環境変数のみ（DBは見ない）
+  const clientSecret = (process.env.SP_CLIENT_SECRET || "").trim();
+  const refreshToken = (process.env.SP_REFRESH_TOKEN || "").trim();
   const region = ((await getSetting("sp_marketplace")) || "JP").trim().toUpperCase();
   const ep = REGION_ENDPOINT[region] || REGION_ENDPOINT.JP;
   if (!clientId || !clientSecret || !refreshToken) return null; // 情報不足＝連携しない

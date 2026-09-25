@@ -403,8 +403,13 @@ export function extractOfferPrice(html) {
   });
 
   if (!prices.length) return null;
-  // 主価格＝最安の妥当値（過大な参考価格や合計を仕入れ値と誤認しない）
-  return Math.min(...prices);
+  // ★2026-09-25: 価格が複数あり食い違う（lowPrice〜highPrice のバリエーション幅や、
+  //   関連商品の価格が混ざっている）ときは「対象バリエーションの価格は未確定」として null。
+  //   以前は最安値を採用しており、安い色/容量の価格を対象商品の仕入れ値と誤認する恐れがあった。
+  const lo = Math.min(...prices);
+  const hi = Math.max(...prices);
+  if (hi - lo > Math.max(50, Math.round(lo * 0.02))) return null;
+  return lo;
 }
 
 // ───────────────────────────────────────────────────────────

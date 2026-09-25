@@ -120,13 +120,27 @@ test("spapiConfig: フラグONでも認証情報が欠ければ null", async () 
   assert.equal(await spapiConfig(), null);
 });
 
-test("spapiConfig: フラグON＋全情報ありで JP マーケットプレイスを返す", async () => {
+test("spapiConfig: 秘密はDBに入っていても使わない（2026-09-25〜 環境変数のみ）", async () => {
   await setSetting("feature_spapi_fees", "1");
   await setSetting("sp_client_id", "id");
   await setSetting("sp_client_secret", "secret");
   await setSetting("sp_refresh_token", "token");
+  delete process.env.SP_CLIENT_ID;
+  delete process.env.SP_CLIENT_SECRET;
+  delete process.env.SP_REFRESH_TOKEN;
+  assert.equal(await spapiConfig(), null);
+});
+
+test("spapiConfig: フラグON＋環境変数に全情報ありで JP マーケットプレイスを返す", async () => {
+  await setSetting("feature_spapi_fees", "1");
+  process.env.SP_CLIENT_ID = "id";
+  process.env.SP_CLIENT_SECRET = "secret";
+  process.env.SP_REFRESH_TOKEN = "token";
   await setSetting("sp_marketplace", "JP");
   const cfg = await spapiConfig();
+  delete process.env.SP_CLIENT_ID;
+  delete process.env.SP_CLIENT_SECRET;
+  delete process.env.SP_REFRESH_TOKEN;
   assert.ok(cfg);
   assert.equal(cfg.marketplaceId, "A1VC38T7YXB528");
   assert.equal(cfg.currency, "JPY");

@@ -21,10 +21,15 @@ import { PROFIT_CONFIG } from "./profit.mjs";
 import { AUTO_ELIGIBLE_STATUSES } from "./match.mjs";
 
 export const GATE_CATEGORY = Object.freeze({
+  // ★2026-09-25〜の区分（Ver3.0 §9）
+  VERIFIED_PROFIT: "VERIFIED_PROFIT", // 再確認済み利益候補：一致・在庫・価格・費用の必須確認を通り利益条件を満たす
+  CONDITIONAL: "CONDITIONAL", // 条件付き候補：数字は条件を満たすが、必要費用や在庫などに未確認が残る
+  MANUAL_REVIEW: "MANUAL_REVIEW", // 要確認：商品一致・状態・バリエーション・値崩れが未確認
+  EXCLUDED: "EXCLUDED", // 赤字／安全マージン未達／ストレス落ち／出品規制
+  EXPIRED: "EXPIRED", // 失効：再確認で値上がり・売切れ・誤読・情報期限切れ
+  // 旧区分（2026-09-25 以前の行の読み替え用。新規には付けない）
   AUTO_PROFIT: "AUTO_PROFIT",
   ESTIMATED_PROFIT: "ESTIMATED_PROFIT",
-  MANUAL_REVIEW: "MANUAL_REVIEW",
-  EXCLUDED: "EXCLUDED",
 });
 
 export const GATE_CONFIG = Object.freeze({
@@ -129,21 +134,41 @@ export function classifyDeal({ profit, matchStatus, priceRisk } = {}, config = {
     return { category: GATE_CATEGORY.MANUAL_REVIEW, isDeal: 0, reasons, checks };
   }
 
-  // ── 5) 手数料が確定 → A 利益商品 / 推定 → B 推定利益候補 ─
-  if (p.feeStatus === "KNOWN" && p.class === "PROFIT_CONFIRMED") {
-    reasons.push("全ゲート通過（手数料も確定）");
-    return { category: GATE_CATEGORY.AUTO_PROFIT, isDeal: 1, reasons, checks };
+  // ── 5) 必要費用に未確認が残る → 条件付き候補（0円で利益を成立させない）──
+  const unknown = Array.isArray(p.unknownItems) ? p.unknownItems : [];
+  if (unknown.length) {
+    reasons.push(`未確認の費用あり(${unknown.map(costLabel).join("・")})＝未確認分を0円とした上限の見込み`);
+    return { category: GATE_CATEGORY.CONDITIONAL, isDeal: 0, reasons, checks: { ...checks, unknownCosts: unknown } };
   }
-  reasons.push("手数料が推定（SP-API未接続）→ 推定利益候補");
-  return { category: GATE_CATEGORY.ESTIMATED_PROFIT, isDeal: 1, reasons, checks };
+  // ── 6) 全費用が確認済み or 根拠付き見積 → 再確認済み利益候補（在庫・価格の確認は呼び出し側で追加判定）
+  reasons.push(p.feeStatus === "KNOWN" ? "全ゲート通過（手数料は公式見積）" : "全ゲート通過（手数料は推定）");
+  return { category: GATE_CATEGORY.VERIFIED_PROFIT, isDeal: 1, reasons, checks };
+}
+
+export function costLabel(k) {
+  return (
+    {
+      supplierShipping: "仕入送料",
+      inboundShipping: "納品送料",
+      packingCost: "梱包費",
+      allowanceCost: "返品・保管引当",
+      fbaFee: "FBA手数料",
+      referralFee: "販売手数料",
+      outboundShipping: "配送料",
+      pointsCost: "ポイント原資",
+    }[k] || k
+  );
 }
 
 // 表示ラベル（画面・レポート共通）
 export function categoryLabel(cat) {
   switch (cat) {
-    case GATE_CATEGORY.AUTO_PROFIT: return "利益商品";
-    case GATE_CATEGORY.ESTIMATED_PROFIT: return "推定利益候補";
+    case GATE_CATEGORY.VERIFIED_PROFIT: return "再確認済み利益候補";
+    case GATE_CATEGORY.CONDITIONAL: return "条件付き候補";
     case GATE_CATEGORY.MANUAL_REVIEW: return "要確認";
+    case GATE_CATEGORY.EXPIRED: return "失効";
+    case GATE_CATEGORY.AUTO_PROFIT:
+    case GATE_CATEGORY.ESTIMATED_PROFIT: return "旧判定（再確認前）";
     default: return "除外";
   }
 }
@@ -156,9 +181,12 @@ export function categoryLabel(cat) {
 export function computeKpi(rows) {
   const k = {
     total: rows.length,
+    VERIFIED_PROFIT: 0,
+    CONDITIONAL: 0,
     AUTO_PROFIT: 0,
     ESTIMATED_PROFIT: 0,
     MANUAL_REVIEW: 0,
+    EXPIRED: 0,
     EXCLUDED: 0,
     FALSE_PRODUCT: 0,
     LOSS_FALSE_POSITIVE: 0,
@@ -169,7 +197,7 @@ export function computeKpi(rows) {
   for (const r of rows) {
     const cat = r.display_category || (r.is_deal ? "AUTO_PROFIT" : "MANUAL_REVIEW");
     if (k[cat] != null) k[cat]++;
-    const isProfitBucket = cat === "AUTO_PROFIT" || cat === "ESTIMATED_PROFIT";
+    const isProfitBucket = cat === "VERIFIED_PROFIT" || cat === "AUTO_PROFIT" || cat === "ESTIMATED_PROFIT";
     if (isProfitBucket) {
       // 利益商品として出したのに一致未確認 → 誤商品混入（本来0であるべき）
       if (!AUTO_ELIGIBLE_STATUSES.has(r.match_status)) k.FALSE_PRODUCT++;

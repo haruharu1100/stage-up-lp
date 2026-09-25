@@ -21,6 +21,7 @@ export default function RootLayout({ children }) {
               <a href="/tasks">巡回タスク</a>
               <a href="/suppliers">仕入れ先</a>
               <a href="/settings">設定</a>
+              <a href="/sales">販売実績</a>
             </nav>
           </div>
         </header>

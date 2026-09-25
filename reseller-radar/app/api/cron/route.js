@@ -1,35 +1,19 @@
 import { NextResponse } from "next/server";
-import { runAllTasks } from "@/lib/crawler";
+import { requireAdmin } from "@/lib/auth.mjs";
 
-// Vercel Cron から毎日呼ばれる自動巡回の入口。
-// 設定した時刻に、有効な全タスクをまとめて巡回する。
 export const runtime = "nodejs";
-export const maxDuration = 60;
 
-async function handle(req) {
-  try {
-    // 既定では有料読み取り（メルカリ等）を除外して巡回する。
-    // 無料枠の温存のため、自動の毎時巡回はメルカリを回さない。
-    // どうしても含めたいときは ?paid=1 を付ける。
-    let skipPaid = true;
-    try {
-      const { searchParams } = new URL(req.url);
-      if (searchParams.get("paid") === "1") skipPaid = false;
-    } catch (_) {}
-    const summary = await runAllTasks({ skipPaid });
-    return NextResponse.json({ ok: true, summary });
-  } catch (e) {
-    return NextResponse.json(
-      { ok: false, error: e.message || String(e) },
-      { status: 500 }
-    );
-  }
+// 2026-09-25 停止：Vercel上から仕入れ先サイトを直接読みに行く旧経路は廃止した。
+//   理由: ①60秒制限で取りこぼす ②仕入れ先の利用条件（楽天は許可なき自動取得を禁止）
+//         ③未認証で誰でも巡回を起動できた。
+//   検索は「利益商品を検索」（/api/search → Mac常駐ワーカー）だけを使う。
+async function gone(req) {
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
+  return NextResponse.json(
+    { error: "この旧経路は停止しました。「利益商品を検索」を使ってください。", gone: true },
+    { status: 410 }
+  );
 }
-
-export async function GET(req) {
-  return handle(req);
-}
-
-export async function POST(req) {
-  return handle(req);
-}
+export const GET = gone;
+export const POST = gone;

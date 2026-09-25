@@ -198,93 +198,11 @@ export default function TasksPage() {
     load();
   }
 
-  async function crawlOne(id) {
-    setNotice({ msg: "巡回を開始しています…" });
-
-    // 1) 巡回を開始（ページ取得＋商品抽出）
-    const startRes = await fetch("/api/crawl/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ taskId: id }),
-    });
-    const start = await startRes.json();
-    if (start.error) {
-      setNotice({ err: true, msg: start.error });
-      return;
-    }
-    const jobId = start.jobId;
-    const total = start.total || 0;
-    if (total === 0) {
-      setNotice({
-        err: true,
-        msg:
-          "このページからは商品を読み取れませんでした。トップページではなく、" +
-          "「セール」「検索結果」「商品一覧」など商品が並んでいるページのURLをお試しください。" +
-          `（抽出 ${start.extracted || 0}件）`,
-      });
-      load();
-      return;
-    }
-
-    // 2) 60秒制限に収まる範囲で「続き」を繰り返し呼び、最後まで探し切る
-    let r = { extracted: start.extracted, matched: 0, notified: 0, errors: null };
-    let done = false;
-    let guard = 0;
-    while (!done && guard < 60) {
-      guard++;
-      const stepRes = await fetch("/api/crawl/step", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jobId }),
-      });
-      const s = await stepRes.json();
-      if (s.error) {
-        setNotice({ err: true, msg: s.error });
-        load();
-        return;
-      }
-      done = s.done;
-      r = {
-        extracted: s.extracted,
-        matched: s.matched,
-        notified: s.notified,
-        errors: s.errors && s.errors.length ? s.errors : null,
-      };
-      setNotice({
-        msg: `巡回中… ${s.cursor}/${total} 件を確認しました（利益商品 ${s.notified}件）。このまま自動で最後まで探します。`,
-      });
-      load(); // 見つかった商品をその都度表示に反映
-      if (!done) await new Promise((res) => setTimeout(res, 250));
-    }
-
-    const stat = `（抽出 ${r.extracted}件 / Amazon一致 ${r.matched}件 / 利益商品 ${r.notified}件）`;
-    let msg;
-    if (r.notified > 0) {
-      // 利益商品が見つかった
-      msg = `利益が出る商品を ${r.notified}件 見つけました！「巡回結果」の画面で確認できます。${stat}`;
-    } else if (r.extracted === 0) {
-      // そもそも商品が読み取れなかった（トップページ等）
-      msg =
-        `このページからは商品を読み取れませんでした。トップページではなく、` +
-        `「セール」「検索結果」「商品一覧」など商品が並んでいるページのURLをお試しください。${stat}`;
-    } else if (r.matched === 0) {
-      // 商品は取れたがAmazonに一致しなかった
-      msg =
-        `商品は${r.extracted}件読み取れましたが、Amazonで一致する商品が見つかりませんでした。` +
-        `別のジャンル・ページのURLもお試しください。${stat}`;
-    } else {
-      // 商品もAmazon一致もあったが、利益条件を満たすものが無かった
-      msg =
-        `商品は取得できましたが、設定した利益条件（利益率・利益額など）を満たす商品はありませんでした。` +
-        `条件を少し緩める、またはセール・型落ち・アウトレットなど「安い商品が多いページ」のURLをお試しください。${stat}`;
-    }
-    setNotice({
-      msg,
-      err: r.notified === 0,
-      errors: r.errors && r.errors.length ? r.errors : null,
-    });
-    load();
+  async function crawlOne() {
+    // 2026-09-25: タスク単位の即時巡回（Vercel上の旧経路）は廃止。検索はトップの「利益商品を検索」から。
+    setNotice({ msg: "タスク単位の即時巡回は廃止しました。トップ画面の「利益商品を検索」を使ってください（Macワーカーが実行します）。" });
   }
+
 
   return (
     <div>
@@ -498,12 +416,6 @@ export default function TasksPage() {
                   </td>
                   <td>
                     <div className="row-actions">
-                      <button
-                        className="btn small"
-                        onClick={() => crawlOne(t.id)}
-                      >
-                        今すぐ巡回
-                      </button>
                       <button
                         className="btn secondary small"
                         onClick={() => toggle(t)}

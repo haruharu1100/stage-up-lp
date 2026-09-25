@@ -1,12 +1,11 @@
-import { getSetting, getKeepaCache, setKeepaCache } from "./db.js";
-import { classifyMatch, classifyJanMatch, priceRatioSanity } from "./match.mjs";
+import { getSetting, getKeepaCache, setKeepaCache, recordKeepaCall } from "./db.js";
+import { classifyMatch, classifyJanMatch, priceRatioSanity, extractPackCount, AUTO_ELIGIBLE_STATUSES } from "./match.mjs";
 import { analyzePrice, computeConservativeSalePrice } from "./price-risk.mjs";
 import { calculateProfit, keepaFeesFrom } from "./profit.mjs";
 
 async function getKey() {
-  // 設定画面のキーを優先。無ければ環境変数(KEEPA_KEY)を使う。
-  // 環境変数は再起動しても消えないので、無料プランでも入力し直し不要。
-  const key = ((await getSetting("keepa_key")) || process.env.KEEPA_KEY || "").trim();
+  // ★2026-09-25: Keepaキーは公開DBに置かない。Macの secrets.env（環境変数 KEEPA_KEY）だけから読む。
+  const key = (process.env.KEEPA_KEY || "").trim();
   if (!key) {
     throw new Error("Keepa APIキーが未設定です。設定画面でキーを登録してください。");
   }
@@ -32,7 +31,10 @@ async function keepaFetch(url) {
   if (!res.ok) {
     throw new Error(`Keepa APIエラー（HTTP ${res.status}）が発生しました。`);
   }
-  return res.json();
+  const data = await res.json();
+  // 実消費（Keepaが返す tokensConsumed）を記録する。推定ではなく実測。
+  recordKeepaCall(data && data.tokensConsumed);
+  return data;
 }
 
 // Keepaのproductオブジェクトから、価格・販売数・画像などを取り出す
@@ -84,12 +86,15 @@ function parseProduct(product) {
   const rootCategory = product.rootCategory != null ? product.rootCategory : null;
   const productGroup = product.productGroup || null;
 
+  // 画像：Keepaの応答は imagesCSV から images 配列へ変わった（2026-09 実測）。両方に対応。
   let imageUrl = null;
   if (product.imagesCSV) {
     const file = String(product.imagesCSV).split(",")[0];
-    if (file) {
-      imageUrl = `https://images-na.ssl-images-amazon.com/images/I/${file}`;
-    }
+    if (file) imageUrl = `https://images-na.ssl-images-amazon.com/images/I/${file}`;
+  } else if (Array.isArray(product.images) && product.images[0]) {
+    const im = product.images[0];
+    const file = im.l || im.m || im.s || null;
+    if (file) imageUrl = `https://m.media-amazon.com/images/I/${file}`;
   }
 
   const productUrl = asin ? `https://www.amazon.co.jp/dp/${asin}` : null;
@@ -128,7 +133,14 @@ function parseProduct(product) {
     marketNewPrice, // Marketplace New価格（current[1]）
     amazonPrice, // Amazon本体価格（current[0]）＝競争リスク要素・主価格にしない
     amazonOfferPresent, // Amazon本体の出品有無
-    monthlySales,
+    monthlySales, // ★後方互換の名前。中身はランキング下落回数（販売個数ではない）
+    rankDrops30: salesRankDrops30, // 30日間のランキング下落回数（需要の目安・販売個数ではない）
+    // Amazonが表示する「過去1か月の購入数」（市場全体。自社の販売数ではない）。無ければ null。
+    marketMonthlySold: product.monthlySold != null && Number(product.monthlySold) > 0 ? Number(product.monthlySold) : null,
+    numberOfItems: product.numberOfItems != null && Number(product.numberOfItems) > 0 ? Number(product.numberOfItems) : null,
+    packageQuantity: product.packageQuantity != null && Number(product.packageQuantity) > 0 ? Number(product.packageQuantity) : null,
+    model: product.model || null,
+    partNumber: product.partNumber || null,
     salesRank,
     imageUrl,
     productUrl,
@@ -363,116 +375,162 @@ function cleanName(name) {
     .slice(0, 60);
 }
 
-// バーコードが無い商品を、商品名でAmazon検索して照合する
-export async function searchByName(name) {
+// ─────────────────────────────────────────────────────────────
+// 商品名でAmazon候補を探す（2026-09-25 改修）。
+//   旧実装は Keepa /search（10トークン）が返す約20件のうち先頭1件だけを使っていた。
+//   → 返った候補を全件、識別子(JAN/型番)と属性(容量・入数・色・世代…)で評価し、
+//     一致と言える候補が1つに絞れたときだけ採用する。複数残れば「要確認(NAME_AMBIGUOUS)」。
+//   ★返った20件をそのまま一致商品として扱うことはしない。
+// ─────────────────────────────────────────────────────────────
+export async function searchCandidatesByName(name) {
   const term = cleanName(name);
-  if (!term || term.length < 3) return null;
-
-  const cacheKey = `name:${term.toLowerCase()}`;
+  if (!term || term.length < 3) return [];
+  const cacheKey = `namelist:${term.toLowerCase()}`;
   const cached = await getKeepaCache(cacheKey);
-  if (cached !== undefined) return cached; // 前回の照合結果を再利用（null=見つからずも含む）
+  if (cached !== undefined) return Array.isArray(cached) ? cached : [];
 
   const key = await getKey();
-  const url = `https://api.keepa.com/search?key=${encodeURIComponent(
-    key
-  )}&domain=5&type=product&term=${encodeURIComponent(term)}&stats=30`;
+  const url = `https://api.keepa.com/search?key=${encodeURIComponent(key)}&domain=5&type=product&term=${encodeURIComponent(term)}&stats=30`;
   const data = await keepaFetch(url);
-
-  // 検索はproducts配列、またはasinListで返る場合がある。
-  const product = data && data.products && data.products[0];
-  let asin = product && product.asin;
-  if (!asin && data && Array.isArray(data.asinList) && data.asinList[0]) {
-    asin = data.asinList[0];
+  let list = (data && Array.isArray(data.products) ? data.products : []).map(parseProduct).filter(Boolean);
+  // products が無く asinList だけ返った場合は、上位10件をまとめて1回で取得（1商品1トークン）。
+  if (!list.length && data && Array.isArray(data.asinList) && data.asinList.length) {
+    const asins = data.asinList.slice(0, 10).map(encodeURIComponent).join(",");
+    const pdata = await keepaFetch(`https://api.keepa.com/product?key=${encodeURIComponent(key)}&domain=5&asin=${asins}&stats=30&history=0`);
+    list = (pdata && Array.isArray(pdata.products) ? pdata.products : []).map(parseProduct).filter(Boolean);
   }
-
-  // まず検索結果からそのまま価格・販売数を取り出す。
-  // ここで価格が取れれば、2回目のKeepa呼び出し(/product)を省いてトークンを節約する。
-  // （Keepaのトークン不足→応答保留→タイムアウト多発、を減らすのが狙い）
-  let parsed = product ? parseProduct(product) : null;
-
-  // 価格が取れなかったときだけ /product で取り直す（このときは画像も取得できる）。
-  if ((!parsed || !parsed.price) && asin) {
-    const purl = `https://api.keepa.com/product?key=${encodeURIComponent(
-      key
-    )}&domain=5&asin=${encodeURIComponent(asin)}&stats=30&history=0`;
-    const pdata = await keepaFetch(purl);
-    const full = pdata && pdata.products && pdata.products[0];
-    if (full) parsed = parseProduct(full);
-  }
-  await setKeepaCache(cacheKey, parsed);
-  return parsed;
+  await setKeepaCache(cacheKey, list);
+  return list;
 }
 
-// ASINからAmazonの商品画像URLだけを取り直す。
-// 「利益商品として確定した数件だけ」に使うので、トークン消費は小さい。
-// stats/historyは要らないので付けず、負荷を最小にする。
+// 旧API互換（呼び出し元が残っている場合用）：名前検索の結果から「採用できる1件」だけ返す。
+export async function searchByName(name) {
+  const list = await searchCandidatesByName(name);
+  const sel = selectBestCandidate({ name }, list);
+  return sel.chosen || null;
+}
+
+// Amazon側の入数（セット数）。numberOfItems → packageQuantity → タイトルの「N個セット」の順。
+function amazonPackCount(c) {
+  if (c.numberOfItems && c.numberOfItems > 1) return c.numberOfItems;
+  if (c.packageQuantity && c.packageQuantity > 1) return c.packageQuantity;
+  const t = extractPackCount(c.title || "");
+  return t && t > 1 ? t : null;
+}
+
+// 仕入れ側とAmazon側で入数が食い違うか（単品JAN ↔ 2個セットASIN 等）。
+export function packMismatch(itemName, candidate) {
+  const amz = amazonPackCount(candidate);
+  if (!amz) return false;
+  const sup = extractPackCount(itemName || "");
+  return sup !== amz;
+}
+
+// 候補一覧を1件ずつ評価して、採用できる候補を選ぶ。
+//   戻り値: { chosen, status, evaluated, viable, reason }
+export function selectBestCandidate(item, list) {
+  const evaluated = [];
+  for (const c of list || []) {
+    if (!c || !c.title) continue;
+    const janHit = item.jan && [...(c.eanList || []), ...(c.upcList || [])].some((x) => String(x).replace(/^0+/, "") === String(item.jan).replace(/^0+/, ""));
+    const cls = classifyMatch({
+      supplierName: item.name,
+      supplierJan: item.jan || null,
+      supplierModel: item.modelConfidence === "high" ? item.model : null,
+      amazonTitle: c.title,
+      amazonJan: janHit ? item.jan : null,
+      amazonModel: c.model || c.partNumber || null,
+    });
+    if (cls.status === "CONFLICT" || cls.status === "NO_MATCH") continue;
+    if (capacityConflict(item.name, c.title)) continue;
+    const setDiff = packMismatch(item.name, c);
+    evaluated.push({ c, cls, setDiff, score: cls.score - (setDiff ? 30 : 0) });
+  }
+  if (!evaluated.length) return { chosen: null, status: "NO_MATCH", evaluated: (list || []).length, viable: 0, reason: "候補全件で一致なし・属性衝突" };
+  evaluated.sort((a, b) => b.score - a.score);
+  const top = evaluated[0];
+  const rivals = evaluated.filter((e) => e !== top && e.c.asin !== top.c.asin && e.score >= top.score - 5);
+  let status = top.cls.status;
+  let reason = top.cls.reason;
+  if (top.setDiff) {
+    status = "SET_MISMATCH";
+    reason = "入数（セット数）が仕入れ側と食い違う";
+  } else if (rivals.length) {
+    status = "NAME_AMBIGUOUS";
+    reason = `同程度に一致する別ASINが${rivals.length}件ある（1つに絞れない）`;
+  }
+  return {
+    chosen: { ...top.c, _cls: top.cls },
+    status,
+    evaluated: (list || []).length,
+    viable: evaluated.length,
+    reason,
+    score: top.score,
+    conflicts: top.cls.conflicts || [],
+  };
+}
+
+// ASINからAmazonの商品画像URLだけを取り直す（画像が無い候補だけ・1トークン）。
 export async function fetchImageByAsin(asin) {
   if (!asin) return null;
-  const cacheKey = `img:${asin}`;
+  const cacheKey = `img2:${asin}`;
   const cached = await getKeepaCache(cacheKey);
   if (cached !== undefined) return cached;
-
   const key = await getKey();
-  const url = `https://api.keepa.com/product?key=${encodeURIComponent(
-    key
-  )}&domain=5&asin=${encodeURIComponent(asin)}&stats=0&history=0`;
+  const url = `https://api.keepa.com/product?key=${encodeURIComponent(key)}&domain=5&asin=${encodeURIComponent(asin)}&stats=0&history=0`;
   const data = await keepaFetch(url);
   const p = data && data.products && data.products[0];
-  let img = null;
-  if (p && p.imagesCSV) {
-    const file = String(p.imagesCSV).split(",")[0];
-    if (file) img = `https://images-na.ssl-images-amazon.com/images/I/${file}`;
-  }
+  const parsed = p ? parseProduct({ ...p, stats: p.stats || { current: [0, 1] } }) : null;
+  const img = parsed ? parsed.imageUrl : null;
   await setKeepaCache(cacheKey, img);
   return img;
 }
 
-// 商品情報を取得する共通入口（JANがあればJAN優先、無ければ商品名で検索）
+// ASINで最新の商品情報を取る（再確認用。6時間キャッシュを共有）。
+export async function lookupByAsin(asin, { fresh = false } = {}) {
+  if (!asin) return null;
+  const cacheKey = `asin:${asin}`;
+  if (!fresh) {
+    const cached = await getKeepaCache(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+  const key = await getKey();
+  const data = await keepaFetch(`https://api.keepa.com/product?key=${encodeURIComponent(key)}&domain=5&asin=${encodeURIComponent(asin)}&stats=30&history=0`);
+  const parsed = parseProduct(data && data.products && data.products[0]);
+  await setKeepaCache(cacheKey, parsed);
+  return parsed;
+}
+
+// 商品情報を取得する共通入口（JANがあればJAN優先、無ければ商品名で検索して全候補を評価）
 export async function lookupProduct(item) {
   if (item && item.jan) {
     const byJan = await lookupByJan(item.jan);
     if (byJan) {
-      // ★JAN検索でヒットしただけでは「一致」と断定しない（P1-3で3値化）。さらに
-      //   第4フェーズ実測の発見「同一JANが複数ASINに存在し得る」に対応し、
-      //   JAN一致（商品同一性）と ASIN選択の妥当性を分離して判定する（classifyJanMatch）：
-      //     JAN_VERIFIED            … JAN一致＋タイトルも整合 → 自動対象
-      //     JAN_VERIFIED_ASIN_REVIEW… JAN一致だがASIN選択の裏付け不足 → 自動対象外（要確認）
-      //     JAN_CONFLICT            … 識別子不一致 or JAN一致でも属性矛盾 → reject
-      //     JAN_LOOKUP_UNVERIFIED   … 識別子未取得＝実照合不能 → 自動対象外
       const codes = [...(byJan.eanList || []), ...(byJan.upcList || [])];
       const jm = classifyJanMatch({
         supplierName: item.name,
         supplierJan: item.jan,
-        // 型番は HIGH（明示品番/構造化）のみ照合の裏取りに使う。
-        // タイトル/本文由来(medium/low)は誤って矛盾判定を招くため渡さない。
         supplierModel: item.modelConfidence === "high" ? item.model : null,
         candidateTitle: byJan.title,
         candidateCodes: codes,
-        candidateModel: null, // Keepa側の明示品番は未取得（SP-API未接続のため）
-        // ① JANの出所・信頼度。crawler が付与した janConfidence を優先し、
-        //   未指定なら安全側の "low"（regex/本文由来は自動対象にしない）を既定にする。
+        candidateModel: byJan.model || byJan.partNumber || null,
         janConfidence: item.janConfidence || "low",
       });
-      if (jm.status === "JAN_CONFLICT") {
-        return null; // 別商品/別ASINを掴んでいる強い証拠。候補から外す。
-      }
-      // ★価格誤読対策（最終ゲート）：JAN一致でも「売値が仕入値の5倍超」は正規商品では
-      //   起こらず、仕入値をクーポン等の販促金額と読み違えた疑いが濃い（実事故：JBLを
-      //   「200円オフ」で仕入¥200と誤読し倍率152倍の偽利益を表示）。JANの同一性は信頼して
-      //   削除はせず、自動利益から降ろして「要確認(PRICE_ANOMALY_REVIEW)」へ落とす。
+      if (jm.status === "JAN_CONFLICT") return null;
       let janMatchedBy = jm.autoEligible ? "jan" : "name";
       let janMatchStatus = jm.status;
       const janConflicts = [];
+      // ★入数違い（単品JAN ↔ セットASIN）は自動一致にしない（受入試験 §14）。
+      if (packMismatch(item.name, byJan)) {
+        janMatchedBy = "name";
+        janMatchStatus = "SET_MISMATCH";
+        janConflicts.push("packCount");
+      }
       const janBuy = Number(item && item.price) || 0;
-      const janAmz =
-        byJan.conservativeSalePrice != null
-          ? byJan.conservativeSalePrice
-          : byJan.priceNew != null
-          ? byJan.priceNew
-          : byJan.price;
+      const janAmz = byJan.conservativeSalePrice != null ? byJan.conservativeSalePrice : byJan.priceNew != null ? byJan.priceNew : byJan.price;
       const janSanity = priceRatioSanity({ buyPrice: janBuy, salePrice: janAmz, verified: "jan" });
       if (!janSanity.ok && janSanity.action === "downgrade") {
-        janMatchedBy = "name"; // 自動通知/自動仕入れ対象から降格
+        janMatchedBy = "name";
         janMatchStatus = "PRICE_ANOMALY_REVIEW";
         janConflicts.push("priceRatio");
       }
@@ -484,79 +542,79 @@ export async function lookupProduct(item) {
         asinSelectionVerified: jm.asinSelectionVerified,
         matchScore: jm.status === "JAN_VERIFIED" ? 100 : jm.status === "JAN_VERIFIED_ASIN_REVIEW" ? 70 : 50,
         matchConflicts: janConflicts,
+        candidatesEvaluated: 1,
       };
     }
   }
-  const byName = await searchByName(item && item.name);
-  if (byName) {
-    // ★新・照合エンジン（match.mjs）で同一性を判定する。
-    //   HARD CONFLICT（型番末尾・有線/無線・容量・セット数・世代・サイズ・
-    //   対応機種・色）が1つでもあれば、タイトルが似ていても即 reject。
-    const cls = classifyMatch({
-      supplierName: item && item.name,
-      supplierJan: (item && item.jan) || null,
-      // 詳細ページで取れた HIGH 信頼の明示型番があれば照合に渡す
-      // （タイトル由来 medium/low は渡さない＝MODEL_VERIFIEDを過剰に出さない）。
-      supplierModel: item && item.modelConfidence === "high" ? item.model : null,
-      amazonTitle: byName.title,
-      amazonJan: null, // Keepa側JANは未取得（SP-API未接続のため）
-    });
-    if (cls.status === "CONFLICT" || cls.status === "NO_MATCH") {
-      return null;
-    }
-
-    // 旧・容量チェックも保険として併用（二重の安全網）。
-    if (capacityConflict(item && item.name, byName.title)) {
-      return null;
-    }
-
-    // matchedBy は通知ゲート（jan/model のみ通知）に使う従来値へマップする。
-    //   MODEL_VERIFIED → "model"（自動対象）
-    //   MODEL_UNVERIFIED / ATTRIBUTE_REVIEW / NAME_UNVERIFIED → "name"（保存のみ・自動通知しない）
-    let matchedBy = cls.status === "MODEL_VERIFIED" ? "model" : "name";
-
-    // ★誤マッチ対策（最終ゲート）：JANで同一性が取れていない照合で「ありえない高利益」は
-    //   安い汎用品を高いブランド品/別エディションと取り違えた疑いが濃い。
-    //   利益判定と同じ「保守的販売想定価格」で比率を見る（priceNewより厳しめで安全）。
-    //     name  … reject（そもそも出さない）  model … downgrade（自動通知/自動仕入れ対象から外す）
-    const buy = Number(item && item.price) || 0;
-    const amz =
-      byName.conservativeSalePrice != null
-        ? byName.conservativeSalePrice
-        : byName.priceNew != null
-        ? byName.priceNew
-        : byName.price;
-    const sanity = priceRatioSanity({ buyPrice: buy, salePrice: amz, verified: matchedBy });
-    if (!sanity.ok && sanity.action === "reject") {
-      return null;
-    }
-    let matchStatus = cls.status;
-    const conflicts = [...(cls.conflicts || [])];
-    if (!sanity.ok && sanity.action === "downgrade") {
-      matchedBy = "name"; // 型番一致でも異常な高利益は自動対象から降格＝要手動確認
-      matchStatus = "PRICE_ANOMALY_REVIEW";
-      conflicts.push("priceRatio");
-    }
-    return {
-      ...byName,
-      matchedBy,
-      matchStatus,
-      matchScore: cls.score,
-      matchConflicts: conflicts,
-    };
+  const list = await searchCandidatesByName(item && item.name);
+  const sel = selectBestCandidate(item || {}, list);
+  if (!sel.chosen) return null;
+  const byName = sel.chosen;
+  let matchedBy = sel.status === "MODEL_VERIFIED" || sel.status === "JAN_VERIFIED" ? (sel.status === "JAN_VERIFIED" ? "jan" : "model") : "name";
+  const buy = Number(item && item.price) || 0;
+  const amz = byName.conservativeSalePrice != null ? byName.conservativeSalePrice : byName.priceNew != null ? byName.priceNew : byName.price;
+  const sanity = priceRatioSanity({ buyPrice: buy, salePrice: amz, verified: matchedBy });
+  if (!sanity.ok && sanity.action === "reject") return null;
+  let matchStatus = sel.status;
+  const conflicts = [...(sel.conflicts || [])];
+  if (!sanity.ok && sanity.action === "downgrade") {
+    matchedBy = "name";
+    matchStatus = "PRICE_ANOMALY_REVIEW";
+    conflicts.push("priceRatio");
   }
-  return null;
+  if (!AUTO_ELIGIBLE_STATUSES.has(matchStatus)) matchedBy = "name";
+  const { _cls, ...clean } = byName;
+  return {
+    ...clean,
+    matchedBy,
+    matchStatus,
+    matchScore: sel.score,
+    matchConflicts: conflicts,
+    matchReason: sel.reason,
+    candidatesEvaluated: sel.evaluated,
+    candidatesViable: sel.viable,
+  };
 }
+
 
 // 設定値（推定の元）を1か所で読む。利益計算そのものは lib/profit.mjs に委譲する。
 async function feeSettings() {
+  // 空文字＝未入力＝不明（UNKNOWN）。0円とは区別する。
+  const numOrNull = async (k) => {
+    const v = await getSetting(k);
+    if (v == null || String(v).trim() === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
   return {
     referralRate: parseFloat((await getSetting("referral_rate")) || "10") / 100,
     fbaFee: parseInt((await getSetting("fba_fee")) || "450", 10),
     selfShipFee: parseInt((await getSetting("self_ship_fee")) || "300", 10),
     includeFees: ((await getSetting("include_fees")) || "1") === "1",
+    // ↓所有者が根拠を持って入力する見積（2026-09-25〜）。未入力なら不明。
+    inboundPerUnit: await numOrNull("inbound_ship_per_unit"),
+    packingPerUnit: await numOrNull("packing_per_unit"),
+    allowanceRatePct: await numOrNull("allowance_rate"),
   };
 }
+
+// 1商品の費用を「確認済み(KNOWN)／根拠付き見積(ESTIMATED)／未確認(UNKNOWN)」で組み立てる。
+//   supplierShipping: 取得元が送料込み/送料無料と明示したときだけ 0円(KNOWN)。それ以外は不明。
+export function resolveUnitCosts({ settings, salePrice, supplierShipping }) {
+  const est = (v, source) => (v == null ? { status: "UNKNOWN", amount: null, source: source + "（未入力）" } : { status: "ESTIMATED", amount: Math.round(v), source });
+  const ship = supplierShipping && supplierShipping.status === "KNOWN"
+    ? { status: "KNOWN", amount: Number(supplierShipping.amount) || 0, source: supplierShipping.source || "取得元" }
+    : { status: "UNKNOWN", amount: null, source: (supplierShipping && supplierShipping.source) || "仕入送料の情報なし" };
+  return {
+    supplierShipping: ship,
+    inboundShipping: est(settings.inboundPerUnit, "所有者入力の納品送料見積"),
+    packing: est(settings.packingPerUnit, "所有者入力の梱包費見積"),
+    allowance: settings.allowanceRatePct == null
+      ? { status: "UNKNOWN", amount: null, source: "返品・保管・値下がり引当（未入力）" }
+      : { status: "ESTIMATED", amount: Math.round((Number(salePrice) || 0) * settings.allowanceRatePct / 100), source: `所有者入力の引当率${settings.allowanceRatePct}%` },
+  };
+}
+const toProfitCost = (c) => (!c || c.status === "UNKNOWN" ? undefined : c.status === "KNOWN" ? c.amount : { value: c.amount, estimated: true });
 
 // 販売価格・配送方法から「手数料(=仕入値を除く経費)」の推定額だけを返す。
 // 内部で calculateProfit を使い、計算式を正本に一本化する。
@@ -574,7 +632,7 @@ export async function estimateFees(amazonPrice, shipMethod) {
 // 設定値と1件分の値から calculateProfit への入力を組み立てる（共通化）。
 //  keepaFees: { referralRate, fbaFee } … Keepa由来の手数料推定。あればこれを
 //  「推定値」として優先し、無ければ設定の一律値へフォールバックする。
-function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees, confirmedFees }) {
+function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees, confirmedFees, unitCosts }) {
   const isFBA = shipMethod === "FBA";
   if (!settings.includeFees) {
     // 手数料を含めない設定のときは、経費0で純粋に「売価−仕入値」を見る。
@@ -621,17 +679,24 @@ function buildProfitInput({ salePrice, buyPrice, shipMethod, settings, keepaFees
     fbaConfirmed: isFBA && hasConfirmedFba ? true : undefined,
     // 自己発送のお客様配送料は設定値を使用（確定扱い＝ユーザーが入れた実費）。
     outboundShipping: isFBA ? undefined : settings.selfShipFee,
-    // 仕入送料・納品送料・ポイントはまだ取得経路が無い＝UNKNOWN（0で握りつぶさない）。
-    supplierShipping: undefined,
-    inboundShipping: isFBA ? undefined : 0,
+    // 仕入送料・納品送料・梱包・引当：確認済み/見積/未確認を区別（未確認は0円で利益を成立させない）。
+    supplierShipping: unitCosts ? toProfitCost(unitCosts.supplierShipping) : undefined,
+    inboundShipping: isFBA ? (unitCosts ? toProfitCost(unitCosts.inboundShipping) : undefined) : 0,
+    packingCost: unitCosts ? toProfitCost(unitCosts.packing) : undefined,
+    allowanceCost: unitCosts ? toProfitCost(unitCosts.allowance) : undefined,
+    requireFullCosts: Boolean(unitCosts),
     otherCost: 0,
   };
 }
 
 // 巡回・判定で使う総合ジャッジ。既存の戻り値 {ok, profit, rate, fees} は互換維持し、
 // 利益の確からしさ(profitClass 等)を追加で返す。計算は calculateProfit に一本化。
-export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees, confirmedFees) {
+export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees, confirmedFees, opts = {}) {
   const s = await feeSettings();
+  // opts.supplierShipping が渡されたら（新パイプライン）費用をすべて必須として判定する。
+  const unitCosts = opts && opts.fullCosts
+    ? resolveUnitCosts({ settings: s, salePrice: amazonPrice, supplierShipping: opts.supplierShipping })
+    : null;
   const input = buildProfitInput({
     salePrice: amazonPrice,
     buyPrice,
@@ -639,6 +704,7 @@ export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees
     settings: s,
     keepaFees, // Keepa由来の手数料推定（あれば優先・無ければ設定値）
     confirmedFees, // SP-API由来の実額（あれば最優先で確定扱い）
+    unitCosts,
   });
   const p = calculateProfit(input);
 
@@ -685,5 +751,6 @@ export async function judge(task, buyPrice, amazonPrice, monthlySales, keepaFees
     autoBuyEligible: p.autoBuyEligible,
     // Phase3：合否ゲート(classifyDeal)へ渡すため計算結果の全体も返す。
     detail: p,
+    unitCosts, // 費用ごとの 確認済み/見積/未確認 と根拠（画面の詳細に表示）
   };
 }

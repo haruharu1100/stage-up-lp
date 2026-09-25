@@ -1,274 +1,103 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { PLANS, PLAN_LABELS, dealLimitLabel } from "@/lib/plans";
+
+// 設定画面（2026-09-25 改修）
+//   ・秘密情報（Keepa/SP-API/楽天・Yahoo!のAPIキー）はここでは入力しない。
+//     Mac の ~/.config/reseller-radar/secrets.env にだけ置き、画面には「設定済みか」だけを表示する。
+//   ・費用の見積（納品送料・梱包費・引当率）は空欄＝未確認。未確認のままだと候補は「条件付き」になる。
+const COST_FIELDS = [
+  ["inbound_ship_per_unit", "1個あたりの納品送料（円）", "例: 1箱の送料 ÷ 1箱に入る個数"],
+  ["packing_per_unit", "1個あたりの梱包資材費（円）", "段ボール・緩衝材・ラベル等"],
+  ["allowance_rate", "返品・保管・値下がり引当（販売価格に対する%）", "例: 3"],
+];
 
 export default function SettingsPage() {
-  const [s, setS] = useState(null);
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState({});
   const [notice, setNotice] = useState(null);
 
   async function load() {
     const res = await fetch("/api/settings");
-    setS(await res.json());
+    const d = await res.json();
+    setData(d);
+    setForm(d.settings || {});
   }
   useEffect(() => {
     load();
   }, []);
 
-  function set(k, v) {
-    setS((prev) => ({ ...prev, [k]: v }));
-  }
+  const set = (k, v) => setForm((p) => ({ ...p, [k]: v }));
 
   async function save(e) {
     e.preventDefault();
-    const res = await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(s),
-    });
-    if (res.ok) {
-      setNotice({ msg: "設定を保存しました。" });
-      load();
-    } else {
-      setNotice({ err: true, msg: "保存に失敗しました。" });
-    }
+    const keys = ["include_fees", "referral_rate", "fba_fee", "self_ship_fee", "inbound_ship_per_unit", "packing_per_unit", "allowance_rate", "cost_estimate_note", "monthly_opex"];
+    const body = Object.fromEntries(keys.map((k) => [k, form[k] ?? ""]));
+    const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await res.json().catch(() => ({}));
+    setNotice(res.ok ? { msg: "保存しました。次の判定から使われます。" } : { err: true, msg: d.error || "保存に失敗しました。" });
+    if (res.ok) load();
   }
 
-  if (!s) return <div className="empty">読み込み中…</div>;
+  if (!data) return <div className="empty">読み込み中…</div>;
+  if (data.error) return <div className="notice err">{data.error}</div>;
+  const sec = data.secrets || {};
+  const yes = (b) => (b ? <span style={{ color: "#1a7f37" }}>設定済み</span> : <span style={{ color: "#b42318" }}>未設定</span>);
 
   return (
     <div>
-      <div className="page-head">
-        <h1>設定</h1>
-      </div>
+      <div className="page-head"><h1>設定</h1></div>
+      {notice && <div className={"notice" + (notice.err ? " err" : "")}>{notice.msg}</div>}
 
-      {notice && (
-        <div className={"notice" + (notice.err ? " err" : "")}>{notice.msg}</div>
-      )}
+      <div className="card">
+        <strong>外部サービスのキー（Macに保存・画面では入力しません）</strong>
+        <table className="kv" style={{ marginTop: 8 }}>
+          <tbody>
+            <tr><th>Keepa</th><td>{yes(sec.keepa)}</td></tr>
+            <tr><th>Amazon SP-API（手数料見積）</th><td>{yes(sec.spapi)}</td></tr>
+            <tr><th>楽天 公式API</th><td>{yes(sec.rakutenApi)}（未設定の間、楽天からは取得しません。画面の自動取得は楽天の規約で禁止）</td></tr>
+            <tr><th>Yahoo!ショッピング 公式API</th><td>{yes(sec.yahooApi)}（未設定の間、Yahoo!からは取得しません）</td></tr>
+          </tbody>
+        </table>
+        <p style={{ fontSize: 12, color: "#6b7280" }}>
+          設定・変更は Mac の <code>~/.config/reseller-radar/secrets.env</code> を編集します（手順書: docs/秘密情報の再発行と設定手順.md）。
+          Macワーカー最終応答: {data.worker ? data.worker.heartbeatAt : "なし"}
+        </p>
+      </div>
 
       <form onSubmit={save}>
         <div className="card">
-          <strong>ご利用プラン</strong>
-          <div className="field" style={{ marginTop: 12 }}>
-            <label>プラン</label>
-            <div className="seg">
-              {PLANS.map((p) => (
-                <button
-                  type="button"
-                  key={p}
-                  className={(s.plan || "free") === p ? "on" : ""}
-                  onClick={() => set("plan", p)}
-                >
-                  {PLAN_LABELS[p]}
-                </button>
-              ))}
+          <strong>費用の見積（空欄＝未確認）</strong>
+          <p style={{ fontSize: 13, color: "#55617a" }}>
+            ここが空欄のあいだは、その費用を0円とみなさず「未確認」として扱い、候補は<b>条件付き候補</b>になります。
+            根拠のある金額（実際の請求書・見積など）を入れてください。
+          </p>
+          {COST_FIELDS.map(([k, label, hint]) => (
+            <div className="field" key={k}>
+              <label>{label}</label>
+              <input type="number" min="0" value={form[k] ?? ""} placeholder={hint} onChange={(e) => set(k, e.target.value)} />
             </div>
-          </div>
-          <p style={{ color: "#6b7280", fontSize: 13, margin: "4px 0 0" }}>
-            1回の巡回で表示される利益商品の上限：
-            {dealLimitLabel(s.plan || "free")}
-            （フリー=1件 / スタンダード=10件 / プロ=無制限）
-          </p>
-        </div>
-
-        <div className="card">
-          <strong>Amazon照合（Keepa）</strong>
-          <div className="field" style={{ marginTop: 12 }}>
-            <label>Keepa APIキー</label>
-            <input
-              type="password"
-              value={s.keepa_key || ""}
-              onChange={(e) => set("keepa_key", e.target.value)}
-              placeholder="keepa.com で取得（有料）"
-            />
-          </div>
-        </div>
-
-        <div className="card">
-          <strong>Amazon手数料の実額取得（SP-API・任意）</strong>
-          <p style={{ color: "#6b7280", fontSize: 13, margin: "6px 0 10px" }}>
-            Amazon公式の見積API（SP-API）に接続すると、いままで「推定（10%・450円）」だった
-            販売手数料・FBA手数料が商品ごとの「実額」になり、利益額の精度が上がります。
-            （満額の「確定（自動仕入れ可）」表示には、別途 仕入送料・納品送料の入力も必要です）
-            未設定・OFFのときは従来どおり推定値で安全に動きます。
-            <br />
-            ※接続にはAmazonセラーセントラルでの開発者登録（LWA認証情報）が必要です。
-          </p>
+          ))}
           <div className="field">
-            <label>SP-API連携</label>
-            <div className="seg">
-              <button
-                type="button"
-                className={s.feature_spapi_fees === "1" ? "on" : ""}
-                onClick={() => set("feature_spapi_fees", "1")}
-              >
-                有効（実額を使う）
-              </button>
-              <button
-                type="button"
-                className={s.feature_spapi_fees !== "1" ? "on" : ""}
-                onClick={() => set("feature_spapi_fees", "0")}
-              >
-                無効（推定のまま）
-              </button>
-            </div>
+            <label>見積の根拠メモ（例: ヤマト 120サイズ 1箱1,450円・1箱20個）</label>
+            <input type="text" value={form.cost_estimate_note ?? ""} onChange={(e) => set("cost_estimate_note", e.target.value)} />
           </div>
-          <div className="grid2">
-            <div className="field">
-              <label>LWA クライアントID（sp_client_id）</label>
-              <input
-                type="text"
-                value={s.sp_client_id || ""}
-                onChange={(e) => set("sp_client_id", e.target.value)}
-                placeholder="amzn1.application-oa2-client...."
-              />
-            </div>
-            <div className="field">
-              <label>LWA クライアントシークレット</label>
-              <input
-                type="password"
-                value={s.sp_client_secret || ""}
-                onChange={(e) => set("sp_client_secret", e.target.value)}
-                placeholder="（保存後は伏字表示）"
-              />
-            </div>
-            <div className="field">
-              <label>リフレッシュトークン（refresh_token）</label>
-              <input
-                type="password"
-                value={s.sp_refresh_token || ""}
-                onChange={(e) => set("sp_refresh_token", e.target.value)}
-                placeholder="Atzr|...."
-              />
-            </div>
-            <div className="field">
-              <label>マーケットプレイス</label>
-              <input
-                type="text"
-                value={s.sp_marketplace || "JP"}
-                onChange={(e) => set("sp_marketplace", e.target.value)}
-                placeholder="JP"
-              />
-            </div>
+          <div className="field">
+            <label>月額の運用費（円・実現利益の計算で控除）</label>
+            <input type="number" min="0" value={form.monthly_opex ?? ""} onChange={(e) => set("monthly_opex", e.target.value)} />
           </div>
         </div>
 
         <div className="card">
-          <strong>メール通知（SMTP）</strong>
-          <div className="field" style={{ marginTop: 12 }}>
-            <label>通知先メールアドレス</label>
-            <input
-              type="email"
-              value={s.notify_email || ""}
-              onChange={(e) => set("notify_email", e.target.value)}
-            />
-          </div>
-          <div className="grid2">
-            <div className="field">
-              <label>SMTPホスト</label>
-              <input
-                type="text"
-                value={s.smtp_host || ""}
-                onChange={(e) => set("smtp_host", e.target.value)}
-                placeholder="smtp.gmail.com"
-              />
-            </div>
-            <div className="field">
-              <label>SMTPポート</label>
-              <input
-                type="number"
-                value={s.smtp_port || ""}
-                onChange={(e) => set("smtp_port", e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>SMTPユーザー</label>
-              <input
-                type="text"
-                value={s.smtp_user || ""}
-                onChange={(e) => set("smtp_user", e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>SMTPパスワード</label>
-              <input
-                type="password"
-                value={s.smtp_pass || ""}
-                onChange={(e) => set("smtp_pass", e.target.value)}
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <strong>手数料・利益計算</strong>
-          <div className="field" style={{ marginTop: 12 }}>
-            <label>手数料の扱い</label>
-            <div className="seg">
-              <button
-                type="button"
-                className={s.include_fees === "1" ? "on" : ""}
-                onClick={() => set("include_fees", "1")}
-              >
-                手数料を含める
-              </button>
-              <button
-                type="button"
-                className={s.include_fees === "0" ? "on" : ""}
-                onClick={() => set("include_fees", "0")}
-              >
-                含めない
-              </button>
-            </div>
-          </div>
+          <strong>手数料の予備値（SP-API・Keepaから取れないときだけ使用）</strong>
           <div className="grid3">
-            <div className="field">
-              <label>販売手数料率（%）</label>
-              <input
-                type="number"
-                value={s.referral_rate || ""}
-                onChange={(e) => set("referral_rate", e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>FBA配送代行料（円）</label>
-              <input
-                type="number"
-                value={s.fba_fee || ""}
-                onChange={(e) => set("fba_fee", e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>自己発送送料（円）</label>
-              <input
-                type="number"
-                value={s.self_ship_fee || ""}
-                onChange={(e) => set("self_ship_fee", e.target.value)}
-              />
-            </div>
+            <div className="field"><label>販売手数料率（%）</label><input type="number" value={form.referral_rate ?? ""} onChange={(e) => set("referral_rate", e.target.value)} /></div>
+            <div className="field"><label>FBA配送代行料（円）</label><input type="number" value={form.fba_fee ?? ""} onChange={(e) => set("fba_fee", e.target.value)} /></div>
+            <div className="field"><label>自己発送送料（円）</label><input type="number" value={form.self_ship_fee ?? ""} onChange={(e) => set("self_ship_fee", e.target.value)} /></div>
           </div>
         </div>
 
-        <div className="card">
-          <strong>自動巡回</strong>
-          <div className="field" style={{ marginTop: 12, maxWidth: 200 }}>
-            <label>巡回時刻（0〜23時）</label>
-            <input
-              type="number"
-              min="0"
-              max="23"
-              value={s.cron_hour || ""}
-              onChange={(e) => set("cron_hour", e.target.value)}
-            />
-          </div>
-          <p style={{ color: "#6b7280", fontSize: 13 }}>
-            この時刻に毎日1回、全タスクを自動巡回します（cronデーモン起動時）。
-          </p>
-        </div>
-
-        <button className="btn" type="submit">
-          設定を保存
-        </button>
+        <button className="btn" type="submit">設定を保存</button>
       </form>
     </div>
   );

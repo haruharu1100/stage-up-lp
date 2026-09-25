@@ -202,22 +202,39 @@ export function calculateProfit(input = {}, config = {}) {
 
   const other = resolveCost(input.otherCost != null ? input.otherCost : 0);
 
+  // ★2026-09-25: 梱包費(L)と返品・保管・値下がり引当(R)。requireFullCosts=true（巡回の本番判定）のときは
+  //   必須費用として扱い、未入力なら UNKNOWN（0円で利益を成立させない＝条件付き候補へ）。
+  //   requireFullCosts が無い旧呼び出し（試算・既存テスト）では従来どおり「発生しない」扱い。
+  const full = input.requireFullCosts === true;
+  let packing = { amount: 0, status: "NOT_APPLICABLE" };
+  if (full || input.packingCost != null) {
+    packing = resolveCost(input.packingCost);
+    if (packing.status === "UNKNOWN") unknownItems.push("packingCost");
+    else if (packing.status === "ESTIMATED") estimatedItems.push("packingCost");
+  }
+  let allowance = { amount: 0, status: "NOT_APPLICABLE" };
+  if (full || input.allowanceCost != null) {
+    allowance = resolveCost(input.allowanceCost);
+    if (allowance.status === "UNKNOWN") unknownItems.push("allowanceCost");
+    else if (allowance.status === "ESTIMATED") estimatedItems.push("allowanceCost");
+  }
+
   // ── 粗利益（点推定：UNKNOWNは0円で計算するが確定させない）──
   const fees =
     referral.amount + fba.amount + supplierShip.amount + inboundShip.amount +
-    outboundShip.amount + points.amount + other.amount;
+    outboundShip.amount + points.amount + other.amount + packing.amount + allowance.amount;
   // 「手数料(fees)」= 仕入値を除く全経費。既存DB互換のためこの定義で返す。
   const grossProfit = round(salePrice - fees - buyPrice);
   const profitRate = round1((grossProfit / salePrice) * 100);
 
   // ROI＝利益 ÷ 仕入に投じた現金（仕入値＋仕入送料＋納品送料）
-  const invested = buyPrice + supplierShip.amount + inboundShip.amount;
+  const invested = buyPrice + supplierShip.amount + inboundShip.amount + packing.amount;
   const roi = invested > 0 ? round1((grossProfit / invested) * 100) : null;
 
   // 損益分岐販売価格：粗利益=0 になる売価。referral は売価比例で解く。
   const fixedCostsExRef =
     fba.amount + supplierShip.amount + inboundShip.amount + outboundShip.amount +
-    points.amount + other.amount + buyPrice;
+    points.amount + other.amount + packing.amount + allowance.amount + buyPrice;
   const rate = referral.rate != null ? referral.rate : 0;
   const breakevenSalePrice = rate < 1 ? round(fixedCostsExRef / (1 - rate)) : null;
 
@@ -225,7 +242,7 @@ export function calculateProfit(input = {}, config = {}) {
   // 価格下落：referral以外の費用を固定し、売価だけ下げて粗利益を再計算。
   const fixedForStress =
     fba.amount + supplierShip.amount + inboundShip.amount + outboundShip.amount +
-    points.amount + other.amount + buyPrice;
+    points.amount + other.amount + packing.amount + allowance.amount + buyPrice;
   const priceDrops = cfg.priceDrops.map((d) => {
     const s = salePrice * (1 - d);
     const g = round(grossAt(s, rate, fixedForStress));
@@ -299,6 +316,8 @@ export function calculateProfit(input = {}, config = {}) {
       outboundShipping: outboundShip,
       points,
       otherCost: other,
+      packingCost: packing,
+      allowanceCost: allowance,
     },
     estimatedItems,
     unknownItems,

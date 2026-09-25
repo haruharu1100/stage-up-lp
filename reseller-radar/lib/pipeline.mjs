@@ -1,0 +1,456 @@
+// =====================================================================
+// 巡回パイプライン（2026-09-25 改修・Mac常駐ワーカー専用）
+// ---------------------------------------------------------------------
+//   ① 取得（fetchPhase）: 取得元ごとに「使ってよい方法」（公式API／利用条件確認済みHTML）だけで
+//      一覧を取り、失敗と「正当な0件」を区別して source_fetch_log に残す。取れた商品は
+//      永続キュー crawl_queue に保存する（店舗別オファー単位で一意）。
+//   ② 処理（processPhase）: キューを古い順に1件ずつ照合・判定する。時間/トークン/件数の予算と
+//      キャンセルで止まっても、未処理はキューに残り、次回その続きから再開する
+//      （＝毎回「一覧の先頭数件」だけを繰り返す状態を解消）。
+//   ・Webリクエストの60秒制限（旧38秒）とは無関係。代わりに通信タイムアウト・ジョブ予算・
+//     キャンセル・チェックポイント（キューの状態）で制御する。
+//   ・同じASINのKeepa情報はキャッシュで共有し、店舗別オファーは捨てずに全部保存して比較する。
+// =====================================================================
+import { get, all, run, getSetting, flushKeepaUsage } from "./db.js";
+import { resolveAccess, SOURCE_POLICY } from "./source-policy.mjs";
+import { searchRakuten, searchYahoo, keywordFromTaskUrl } from "./sources/official-api.mjs";
+import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./crawler.js";
+import { lookupProduct, judge, fetchImageByAsin } from "./amazon.js";
+import { getConfirmedFees } from "./spapi-fees.mjs";
+import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
+import { classifyRestrictedFood } from "./category-filter.mjs";
+import { conditionFlags } from "./condition.mjs";
+import { isFailure } from "./fetch-guard.mjs";
+
+export const PIPELINE_VERSION = "2026-09-25.1";
+const MAX_PAGES = Math.max(1, parseInt(process.env.CRAWL_MAX_PAGES || "3", 10) || 3);
+const RECHECK_HOURS = Math.max(1, parseInt(process.env.OFFER_RECHECK_HOURS || "24", 10) || 24);
+const FRESH_HOURS = 24; // 利益候補として表示してよい仕入れ先情報の鮮度
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── Keepa残量（/token は無料）──
+export async function keepaTokensLeft() {
+  try {
+    const key = (process.env.KEEPA_KEY || "").trim();
+    if (!key) return null;
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 10000);
+    const r = await fetch("https://api.keepa.com/token?key=" + encodeURIComponent(key), { signal: ac.signal });
+    clearTimeout(t);
+    const d = await r.json();
+    return typeof d.tokensLeft === "number" ? d.tokensLeft : null;
+  } catch {
+    return null;
+  }
+}
+
+// ── 予算 ──
+export function createBudget({ maxMs = 10 * 60 * 1000, tokenFloor = 40, maxItems = 0, isCanceled = null } = {}) {
+  return { startedAt: Date.now(), maxMs, tokenFloor, maxItems, items: 0, isCanceled, stopReason: null, lastTokens: null };
+}
+async function budgetStop(b, { checkTokens = false } = {}) {
+  if (b.maxMs > 0 && Date.now() - b.startedAt >= b.maxMs) return (b.stopReason = "TIME_BUDGET");
+  if (b.maxItems > 0 && b.items >= b.maxItems) return (b.stopReason = "ITEM_BUDGET");
+  if (b.isCanceled && (await b.isCanceled())) return (b.stopReason = "CANCELED");
+  if (checkTokens) {
+    b.lastTokens = await keepaTokensLeft();
+    if (b.lastTokens != null && b.lastTokens < b.tokenFloor) return (b.stopReason = "KEEPA_TOKENS");
+  }
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────
+// ① 取得
+// ─────────────────────────────────────────────────────────────
+async function logFetch(task, rec) {
+  await run(
+    `INSERT INTO source_fetch_log (task_id, supplier_id, method, page, outcome, reason, http_status, items, new_items)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [task.id, task.supplier_id, rec.method || "none", rec.page || null, rec.outcome, rec.reason || null, rec.httpStatus || null, rec.items || 0, rec.newItems || 0]
+  );
+  await run("UPDATE tasks SET last_fetch_outcome = ? WHERE id = ?", [rec.outcome, task.id]);
+}
+
+// 1件をキューへ（新規 or 再発見）。戻り値 "new" | "requeued" | "seen"
+async function enqueue(task, it) {
+  const payload = JSON.stringify(it);
+  const ex = await get("SELECT id, status, price, next_check_at FROM crawl_queue WHERE offer_key = ?", [it.offerKey]);
+  if (!ex) {
+    await run(
+      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'))`,
+      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price]
+    );
+    return "new";
+  }
+  const priceChanged = ex.price != null && it.price != null && Number(ex.price) !== Number(it.price);
+  const due = !ex.next_check_at || Date.parse(String(ex.next_check_at).replace(" ", "T") + "Z") <= Date.now();
+  if (ex.status !== "pending" && (priceChanged || due)) {
+    await run(
+      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now') WHERE id=?`,
+      [payload, it.price, ex.id]
+    );
+    return "requeued";
+  }
+  await run("UPDATE crawl_queue SET payload_json=?, price=?, last_seen_at=datetime('now') WHERE id=?", [payload, it.price, ex.id]);
+  return "seen";
+}
+
+// HTML取得（利用条件確認済みの取得元だけ）の結果を共通形式へ
+function normalizeHtmlItem(task, it) {
+  return {
+    source: "html",
+    offerKey: `html:${task.supplier_id}:${it.link || it.name}`,
+    name: it.name,
+    price: it.price,
+    priceSource: "HTML_LIST",
+    priceStructured: false,
+    link: it.link,
+    image: it.image || "",
+    shopName: task.supplier_name,
+    jan: null,
+    inStock: null,
+    shipping: { status: "UNKNOWN", source: "一覧ページに送料情報なし" },
+    variantUnresolved: false,
+    condition: null,
+    forceNew: it.forceNew || false,
+  };
+}
+
+// 1タスクの一覧を1ページ取得してキューへ入れる。戻り値: { outcome, items, newItems }
+export async function fetchTask(task) {
+  const access = resolveAccess(task.supplier_id);
+  if (!access.method) {
+    await logFetch(task, { method: "none", outcome: access.status, reason: access.reason });
+    return { outcome: access.status, items: 0, newItems: 0 };
+  }
+  const page = Math.min(Math.max(1, Number(task.next_page) || 1), MAX_PAGES);
+  let res;
+  if (access.method === "api") {
+    const kw = keywordFromTaskUrl(task.url, task.name);
+    if (!kw) {
+      await logFetch(task, { method: "api", page, outcome: "NO_KEYWORD", reason: "検索語を取り出せない" });
+      return { outcome: "NO_KEYWORD", items: 0, newItems: 0 };
+    }
+    res = access.kind === "rakuten" ? await searchRakuten(kw, page) : await searchYahoo(kw, (page - 1) * 50 + 1);
+    res = { ...res, outcome: res.outcome === "FAILED" ? "FETCH_ERROR" : res.outcome, reason: res.error || null };
+  } else {
+    const supplier = { name: task.supplier_name, base_url: task.base_url, selector_item: task.selector_item, selector_name: task.selector_name, selector_price: task.selector_price, selector_link: task.selector_link, selector_image: task.selector_image };
+    const r = await fetchAndExtractDirect(task.url, supplier); // HTMLはページ送り未対応（1ページ目のみ）
+    res = { ...r, items: r.items.map((it) => normalizeHtmlItem(task, it)) };
+  }
+  let newItems = 0;
+  for (const it of res.items || []) {
+    if (!it.offerKey || !it.name || !it.price) continue;
+    const st = await enqueue(task, it);
+    if (st !== "seen") newItems++;
+  }
+  // ページ送り：新規が無ければ1ページ目へ戻る（連続で新規ゼロの枝は打ち切り）。API時のみ。
+  const next = access.method === "api" && (res.items || []).length && newItems > 0 && page < MAX_PAGES ? page + 1 : 1;
+  await run("UPDATE tasks SET next_page = ?, last_run = datetime('now') WHERE id = ?", [next, task.id]);
+  await logFetch(task, { method: access.method, page, outcome: res.outcome, reason: res.reason, httpStatus: res.httpStatus, items: (res.items || []).length, newItems });
+  return { outcome: res.outcome, items: (res.items || []).length, newItems, failed: isFailure(res.outcome) };
+}
+
+export async function listCrawlTasks() {
+  return all(
+    `SELECT t.*, s.name AS supplier_name, s.base_url, s.selector_item, s.selector_name, s.selector_price, s.selector_link, s.selector_image
+     FROM tasks t LEFT JOIN suppliers s ON s.id = t.supplier_id
+     WHERE t.enabled = 1 AND t.supplier_id IN (${Object.keys(SOURCE_POLICY).join(",")})
+     ORDER BY (t.last_run IS NULL) DESC, t.last_run ASC, t.id`
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// ② 処理：キュー1件を照合・判定・保存する
+// ─────────────────────────────────────────────────────────────
+function applyGates(it, info, verdict) {
+  const detail = verdict.detail || null;
+  const gate = classifyDeal({
+    profit: detail,
+    matchStatus: info.matchStatus || null,
+    priceRisk: { score: info.priceRiskScore, usable: info.priceRiskUsable, level: info.priceRiskLevel },
+  });
+  const add = (r) => (gate.reasons = [...(gate.reasons || []), r]);
+  const demote = (cat, r) => {
+    const order = [GATE_CATEGORY.VERIFIED_PROFIT, GATE_CATEGORY.CONDITIONAL, GATE_CATEGORY.MANUAL_REVIEW];
+    if (order.indexOf(gate.category) >= 0 && order.indexOf(gate.category) < order.indexOf(cat)) {
+      gate.category = cat;
+      gate.isDeal = 0;
+    }
+    add(r);
+  };
+  const food = classifyRestrictedFood({ title: it.name, amazonTitle: info.title, categoryTree: info.categoryTree });
+  if (food.excluded) {
+    gate.category = GATE_CATEGORY.EXCLUDED;
+    gate.isDeal = 0;
+    add(food.reason);
+    return gate;
+  }
+  if (gate.category === GATE_CATEGORY.EXCLUDED) return gate;
+  // 状態（箱破損・アウトレット・展示品・並行輸入・予約…）は確認が済むまで主一覧に出さない
+  const cond = conditionFlags(it.name);
+  if (cond.length) demote(GATE_CATEGORY.MANUAL_REVIEW, `状態の確認が必要（${cond.map((c) => c.label).join("・")}）`);
+  // 対象バリエーションの価格が確定していない
+  if (it.variantUnresolved) demote(GATE_CATEGORY.MANUAL_REVIEW, "バリエーションで価格が違い、対象の価格が未確定");
+  // 仕入れ価格の出所：公式APIの価格欄 or 商品ページの構造化価格で確認できたものだけ
+  const priceOk = it.priceStructured || it.priceCheckStatus === "CONFIRMED" || it.priceCheckStatus === "REVISED";
+  if (!priceOk) demote(GATE_CATEGORY.MANUAL_REVIEW, "仕入れ価格を構造化データで確認できない");
+  // 在庫：取得元が在庫ありと明示したときだけ再確認済み
+  if (it.inStock !== true) demote(GATE_CATEGORY.CONDITIONAL, "在庫を確認できない");
+  return gate;
+}
+
+async function saveFinding(task, it, info, verdict, gate, ctx) {
+  const d = verdict.detail || {};
+  const uc = verdict.unitCosts || null;
+  const costStatus = uc
+    ? Object.fromEntries(Object.entries(uc).map(([k, v]) => [k, { status: v.status, amount: v.amount, source: v.source }]))
+    : null;
+  if (costStatus) {
+    costStatus.referralFee = d.costItems ? { status: d.costItems.referralFee.status, amount: d.costItems.referralFee.amount, source: verdict.feeSource || "Keepa推定/設定値" } : null;
+    costStatus.fbaFee = d.costItems ? { status: d.costItems.fbaFee.status, amount: d.costItems.fbaFee.amount, source: verdict.feeSource || "Keepa推定/設定値" } : null;
+  }
+  const drop10 = d.stress && d.stress.priceDrops ? d.stress.priceDrops.find((x) => Math.abs(x.drop - 0.1) < 1e-9) : null;
+  const fee500 = d.stress && d.stress.feeIncreases ? d.stress.feeIncreases.find((x) => x.increase === 500) : null;
+  let imageUrl = info.imageUrl || it.image || "";
+  if (!imageUrl && info.asin) {
+    try {
+      imageUrl = (await fetchImageByAsin(info.asin)) || "";
+    } catch {}
+  }
+  const existing = await get("SELECT id, first_found_at, found_at FROM findings WHERE offer_key = ?", [it.offerKey]);
+  const cols = {
+    task_id: task.id,
+    supplier_name: task.supplier_name || it.shopName || "",
+    product_name: it.name,
+    amazon_title: info.title || null,
+    condition: "新品",
+    jan: it.jan || null,
+    asin: info.asin,
+    buy_price: it.price,
+    amazon_price: info.conservativeSalePrice,
+    fees: verdict.fees,
+    profit: verdict.profit,
+    profit_rate: verdict.rate,
+    monthly_sales: null, // ★旧列（ランキング変動回数を販売数として入れていた）は使わない
+    rank_drops_30: info.rankDrops30 != null ? info.rankDrops30 : null,
+    market_monthly_sold: info.marketMonthlySold != null ? info.marketMonthlySold : null,
+    source_url: it.link,
+    product_url: info.productUrl,
+    image_url: imageUrl,
+    match_type: info.matchedBy || null,
+    match_status: info.matchStatus || null,
+    attribute_conflicts: info.matchConflicts && info.matchConflicts.length ? info.matchConflicts.join(",") : null,
+    avg_price_90: info.avg90 != null ? info.avg90 : null,
+    price_risk_score: info.priceRiskScore != null ? info.priceRiskScore : null,
+    display_category: gate.category,
+    roi: d.roi != null ? d.roi : null,
+    profit_class: d.class || null,
+    fee_status: d.feeStatus || null,
+    risk_level: d.riskLevel || null,
+    breakeven_sale_price: d.breakevenSalePrice != null ? d.breakevenSalePrice : null,
+    stress_drop10_ok: drop10 ? (drop10.profitable ? 1 : 0) : null,
+    stress_fee500_ok: fee500 ? (fee500.profitable ? 1 : 0) : null,
+    market_new_price: info.marketNewPrice != null ? info.marketNewPrice : null,
+    avg30_new: info.avg30New != null ? info.avg30New : null,
+    gate_reasons: (gate.reasons || []).join(" / ") || null,
+    is_deal: gate.isDeal ? 1 : 0,
+    offer_key: it.offerKey,
+    supplier_shipping: uc && uc.supplierShipping.status === "KNOWN" ? uc.supplierShipping.amount : null,
+    cost_status_json: costStatus ? JSON.stringify(costStatus) : null,
+    unknown_costs: d.unknownItems && d.unknownItems.length ? d.unknownItems.join(",") : null,
+    price_source: it.priceSource || null,
+    in_stock: it.inStock == null ? null : it.inStock ? 1 : 0,
+    variant_status: it.variantUnresolved ? "UNRESOLVED" : "OK",
+    condition_flags: conditionFlags(it.name).map((c) => c.code).join(",") || null,
+    supplier_observed_at: it.observedAt || new Date().toISOString(),
+    amazon_observed_at: new Date().toISOString(),
+    status_reason_code: gate.category,
+    purchasable_qty: null, // 購入可能数量は取得元から取れない（不明）
+    run_id: ctx.runId || null,
+  };
+  if (existing) {
+    const keys = Object.keys(cols);
+    await run(
+      `UPDATE findings SET ${keys.map((k) => `${k} = ?`).join(", ")}, found_at = datetime('now'), rediscovered = 1, expired_at = NULL WHERE id = ?`,
+      [...keys.map((k) => cols[k]), existing.id]
+    );
+    return { id: existing.id, isNew: false };
+  }
+  cols.first_found_at = new Date().toISOString();
+  cols.rediscovered = 0;
+  const keys = Object.keys(cols);
+  const r = await run(`INSERT INTO findings (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`, keys.map((k) => cols[k]));
+  return { id: r.lastId, isNew: true };
+}
+
+// 旧・通知一覧（トップ画面）へは再確認済み利益候補だけを出す。
+async function saveNotification(task, it, info, verdict, cols) {
+  await run(
+    `INSERT OR IGNORE INTO notifications (task_id, supplier_name, product_name, amazon_title, condition, jan, asin, buy_price, amazon_price,
+       fees, profit, profit_rate, monthly_sales, source_url, product_url, image_url, match_type, match_status, attribute_conflicts, avg_price_90, price_risk_score, status)
+     VALUES (?, ?, ?, ?, '新品', ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+    [task.id, task.supplier_name, it.name, info.title || null, it.jan || null, info.asin, it.price, info.conservativeSalePrice, verdict.fees, verdict.profit, verdict.rate,
+      it.link, info.productUrl, info.imageUrl || it.image || "", info.matchedBy || null, info.matchStatus || null,
+      info.matchConflicts && info.matchConflicts.length ? info.matchConflicts.join(",") : null, info.avg90 ?? null, info.priceRiskScore ?? null]
+  );
+}
+
+// キュー1件を処理。戻り値: 理由コード（KPI・画面用）
+export async function processQueueItem(row, ctx = {}) {
+  const it = JSON.parse(row.payload_json || "{}");
+  const task = (await get(
+    `SELECT t.*, s.name AS supplier_name FROM tasks t LEFT JOIN suppliers s ON s.id = t.supplier_id WHERE t.id = ?`,
+    [row.task_id]
+  )) || { id: row.task_id, supplier_id: row.supplier_id, supplier_name: row.supplier_name, ship_method: "FBA" };
+  if (it.inStock === false) return { code: "SOLD_OUT" };
+  if (it.condition === "used" || (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name))) return { code: "NOT_NEW" };
+  if (it.source === "html") {
+    try {
+      await enrichIdentifiers(it); // 利用条件確認済みの取得元だけ詳細ページを読む
+    } catch {}
+  }
+  let info;
+  try {
+    info = await lookupProduct(it);
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    return { code: msg.includes("429") ? "KEEPA_RATE_LIMIT" : msg.includes("APIキー") ? "KEEPA_KEY_MISSING" : "LOOKUP_ERROR", error: msg.slice(0, 200) };
+  }
+  if (!info) return { code: "NO_MATCH" };
+  const salePrice = info.conservativeSalePrice;
+  if (!salePrice) return { code: "NO_SALEPRICE" };
+  const confirmedFees = await getConfirmedFees(info.asin, salePrice, task.ship_method || "FBA");
+  const verdict = await judge(task, it.price, salePrice, info.rankDrops30, { referralRate: info.keepaReferralRate, fbaFee: info.keepaFbaFee }, confirmedFees, {
+    fullCosts: true,
+    supplierShipping: it.shipping,
+  });
+  verdict.feeSource = confirmedFees && confirmedFees.confirmed ? "Amazon SP-API 手数料見積" : info.keepaReferralRate != null ? "Keepa推定" : "設定の予備値";
+  const gate = applyGates(it, info, verdict);
+  if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", reasons: gate.reasons };
+  // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
+  if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY" };
+  const saved = await saveFinding(task, it, info, verdict, gate, ctx);
+  if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT) await saveNotification(task, it, info, verdict);
+  if (ctx.onSaved) await ctx.onSaved({ category: gate.category, isNew: saved.isNew, findingId: saved.id });
+  return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew };
+}
+
+// キューを古い順に処理する（予算まで）。
+export async function processQueue(budget, ctx = {}) {
+  const counts = {};
+  let processed = 0;
+  for (;;) {
+    const stop = await budgetStop(budget, { checkTokens: processed % 20 === 0 });
+    if (stop) break;
+    const row = await get("SELECT * FROM crawl_queue WHERE status = 'pending' ORDER BY enqueued_at ASC, id ASC LIMIT 1");
+    if (!row) {
+      budget.stopReason = "QUEUE_EMPTY";
+      break;
+    }
+    await run("UPDATE crawl_queue SET attempts = attempts + 1 WHERE id = ?", [row.id]);
+    let res;
+    try {
+      res = await processQueueItem(row, ctx);
+    } catch (e) {
+      res = { code: "PROCESS_ERROR", error: String((e && e.message) || e).slice(0, 200) };
+    }
+    counts[res.code] = (counts[res.code] || 0) + 1;
+    processed++;
+    budget.items++;
+    const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
+    if (transient && row.attempts + 1 < 3) {
+      // 一時的な失敗は後ろへ回して再試行（最大3回）
+      await run("UPDATE crawl_queue SET enqueued_at = datetime('now'), last_error = ? WHERE id = ?", [res.error || res.code, row.id]);
+      if (res.code === "KEEPA_RATE_LIMIT") await sleep(15000);
+    } else {
+      await run(
+        `UPDATE crawl_queue SET status = ?, result = ?, last_error = ?, processed_at = datetime('now'), next_check_at = datetime('now', ?) WHERE id = ?`,
+        [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, row.id]
+      );
+    }
+    if (res.code === "KEEPA_KEY_MISSING") {
+      budget.stopReason = "KEEPA_KEY_MISSING";
+      break;
+    }
+    if (ctx.onProgress && processed % 5 === 0) await ctx.onProgress({ processed, counts });
+    await sleep(300);
+  }
+  try {
+    await flushKeepaUsage();
+  } catch {}
+  return { processed, counts, stopReason: budget.stopReason };
+}
+
+export async function queueStats() {
+  const r = await get(
+    `SELECT SUM(status='pending') AS pending, MIN(CASE WHEN status='pending' THEN enqueued_at END) AS oldest,
+            SUM(status='done') AS done, SUM(status='failed') AS failed FROM crawl_queue`
+  );
+  const oldestMin = r && r.oldest ? Math.round((Date.now() - Date.parse(String(r.oldest).replace(" ", "T") + "Z")) / 60000) : null;
+  return { pending: Number(r?.pending || 0), done: Number(r?.done || 0), failed: Number(r?.failed || 0), oldestWaitMin: oldestMin };
+}
+
+// ─────────────────────────────────────────────────────────────
+// 全体の実行（定期巡回・検索ボタン共通）
+//   fetchShare: 予算のうち取得に使ってよい割合（残りをキュー処理へ）
+// ─────────────────────────────────────────────────────────────
+// 情報期限切れ：仕入れ先の確認から FRESH_HOURS を過ぎた候補は、再確認されるまで一覧から外す。
+export async function expireStale() {
+  const rows = await all(
+    `SELECT id, asin, display_category, supplier_observed_at FROM findings
+     WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL
+       AND (supplier_observed_at IS NULL OR julianday('now') - julianday(supplier_observed_at) > ?)`,
+    [FRESH_HOURS / 24]
+  );
+  for (const r of rows) {
+    await run(
+      "UPDATE findings SET display_category='EXPIRED', is_deal=0, status_reason_code='STALE', expired_at=datetime('now') WHERE id=?",
+      [r.id]
+    );
+    await run(
+      `INSERT INTO candidate_status_log (target, target_id, asin, old_status, new_status, reason_code, reason_text, decided_by)
+       VALUES ('findings', ?, ?, ?, 'EXPIRED', 'STALE', ?, 'pipeline')`,
+      [r.id, r.asin, r.display_category, `仕入れ先の確認から${FRESH_HOURS}時間以上経過（${r.supplier_observed_at || "確認時刻なし"}）`]
+    );
+    await run(
+      "UPDATE notifications SET status='invalid', hidden=2, invalid_reason='STALE: 情報期限切れ', invalidated_at=datetime('now') WHERE asin = ? AND COALESCE(status,'active')='active'",
+      [r.asin]
+    );
+  }
+  return rows.length;
+}
+
+export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
+  const expired = await expireStale();
+  const tasks = await listCrawlTasks();
+  const fetchDeadline = budget.startedAt + Math.max(60000, Math.floor(budget.maxMs * fetchShare));
+  const fetchSummary = { tasks: tasks.length, fetched: 0, ok: 0, empty: 0, failed: 0, waiting: 0, newItems: 0, byOutcome: {} };
+  for (const t of tasks) {
+    if (Date.now() >= fetchDeadline) break;
+    if (budget.isCanceled && (await budget.isCanceled())) break;
+    if (fetchOnlyOlderThanMin > 0 && t.last_run && Date.now() - Date.parse(String(t.last_run).replace(" ", "T") + "Z") < fetchOnlyOlderThanMin * 60000) continue;
+    const r = await fetchTask(t);
+    fetchSummary.fetched++;
+    fetchSummary.byOutcome[r.outcome] = (fetchSummary.byOutcome[r.outcome] || 0) + 1;
+    if (r.outcome === "OK") fetchSummary.ok++;
+    else if (r.outcome === "EMPTY_RESULT") fetchSummary.empty++;
+    else if (["WAITING_CREDENTIALS", "TERMS_UNVERIFIED", "PROHIBITED"].includes(r.outcome)) fetchSummary.waiting++;
+    else fetchSummary.failed++;
+    fetchSummary.newItems += r.newItems || 0;
+    if (onProgress) await onProgress({ phase: "fetch", done: fetchSummary.fetched, total: tasks.length, fetchSummary });
+  }
+  const proc = await processQueue(budget, {
+    runId,
+    onProgress: onProgress ? (p) => onProgress({ phase: "process", ...p, fetchSummary }) : null,
+    onSaved: async (s) => {
+      if (runId && (s.category === GATE_CATEGORY.VERIFIED_PROFIT || s.category === GATE_CATEGORY.CONDITIONAL)) {
+        await run("UPDATE search_runs SET first_result_at = COALESCE(first_result_at, datetime('now')) WHERE id = ?", [runId]);
+      }
+    },
+  });
+  const q = await queueStats();
+  return { fetchSummary, process: proc, queue: q, stopReason: proc.stopReason, expiredStale: expired };
+}

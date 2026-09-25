@@ -78,12 +78,33 @@ const RESTRICTED_GROUPS = [
   },
 ];
 
+// ★2026-09-25: 「商品種別」の目印。カテゴリー名に食品語（コーヒー/ドリンク/食品 等）が
+//   含まれていても、その分類が器具・家電・容器（＝食べ物・飲み物そのものではない）なら規制対象にしない。
+//   実例: 「コーヒーメーカー・コーヒーミル」「水筒・ドリンクウェア」を食品として誤除外していた（延べ241件）。
+//   規制カテゴリの一括解除ではなく、分類ごとに「食べ物そのものか」を判定する。
+const NON_CONSUMABLE_MARKERS = [
+  "メーカー", "ミル", "ウェア", "水筒", "ボトル", "タンブラー", "マグ", "ケトル", "ポット",
+  "器具", "用品", "家電", "食器", "グッズ", "サーバー", "ディスペンサー", "保存容器", "容器",
+  "キッチン", "アクセサリ", "フィルター", "ドリッパー", "カップ", "グラス", "弁当箱",
+];
+
+// その分類名が「器具・家電・容器」を表すか。
+export function isNonConsumableCategory(name) {
+  const s = String(name || "");
+  return NON_CONSUMABLE_MARKERS.some((m) => s.includes(m));
+}
+
 // カテゴリーツリー名の配列から規制カテゴリを判定する。
 function matchCategoryTree(categoryTree) {
   if (!Array.isArray(categoryTree)) return null;
+  // 最も細かい分類（末尾）が器具・家電・容器なら、上位分類に食品語があっても食品ではない。
+  const leaf = categoryTree.length ? String(categoryTree[categoryTree.length - 1] || "") : "";
+  const leafIsNonConsumable = isNonConsumableCategory(leaf);
   for (const raw of categoryTree) {
     const name = String(raw || "");
+    if (isNonConsumableCategory(name)) continue; // 例: コーヒーメーカー・コーヒーミル / 水筒・ドリンクウェア
     for (const g of RESTRICTED_GROUPS) {
+      if (leafIsNonConsumable && g.label === "食品/サプリ") continue;
       for (const term of g.categoryTerms) {
         if (name.includes(term)) return { label: g.label, hit: name };
       }
@@ -98,7 +119,10 @@ function matchTitle(title) {
   if (!s) return null;
   for (const g of RESTRICTED_GROUPS) {
     for (const term of g.titleTerms) {
-      if (s.includes(String(term).toLowerCase())) return { label: g.label, hit: term };
+      const t = String(term).toLowerCase();
+      // 英字だけの語（dha/epa/bcaa 等）は単語として現れたときだけ一致（"repair" 等への誤反応を防ぐ）
+      const hit = /^[a-z]+$/.test(t) ? new RegExp(`(^|[^a-z])${t}([^a-z]|$)`).test(s) : s.includes(t);
+      if (hit) return { label: g.label, hit: term };
     }
   }
   return null;
@@ -139,4 +163,4 @@ export function classifyRestrictedCategory({ title, amazonTitle, categoryTree } 
 // 後方互換の別名（既存の呼び出し元 crawler.js / evaluate.js 用）。
 export const classifyRestrictedFood = classifyRestrictedCategory;
 
-export const _internal = { RESTRICTED_GROUPS, matchCategoryTree, matchTitle };
+export const _internal = { RESTRICTED_GROUPS, matchCategoryTree, matchTitle, NON_CONSUMABLE_MARKERS };
