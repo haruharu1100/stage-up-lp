@@ -5,7 +5,7 @@
 // =====================================================================
 import { get, all, run } from "./db.js";
 import { getListingRestriction } from "./spapi-restrictions.mjs";
-import { normBrand, brandAliases, brandStatus, guessBrandKey, allocClassOf } from "./brand.mjs";
+import { normBrand, brandAliases, brandStatus, allocStatus, guessBrandKey, allocClassOf } from "./brand.mjs";
 
 const LISTING_TTL_DAYS = 7;
 
@@ -58,7 +58,7 @@ let _idx = { at: 0, list: [], byKey: {} };
 export async function brandIndex() {
   if (Date.now() - _idx.at < 5 * 60 * 1000 && _idx.list.length) return _idx;
   const rows = await all("SELECT brand_key, aliases_json, allowed, approval, restricted, unknown FROM brand_listing");
-  const list = rows.map((r) => ({ key: r.brand_key, aliases: JSON.parse(r.aliases_json || "[]"), status: brandStatus(r) }));
+  const list = rows.map((r) => ({ key: r.brand_key, aliases: JSON.parse(r.aliases_json || "[]"), status: allocStatus(r) }));
   _idx = { at: Date.now(), list, byKey: Object.fromEntries(list.map((b) => [b.key, b])) };
   return _idx;
 }

@@ -174,6 +174,9 @@ test("配分: 60/20/20 は10枠で 6/2/2、ブランド推定と配分クラス"
   assert.equal(brandStatus({ allowed: 2, approval: 0 }), "ALLOWED");
   assert.equal(brandStatus({ allowed: 0, approval: 3 }), "APPROVAL_REQUIRED");
   assert.equal(brandStatus({ allowed: 1, approval: 1 }), "MIXED");
+  const { allocStatus } = await import("../lib/brand.mjs");
+  assert.equal(allocStatus({ allowed: 2, approval: 68 }), "APPROVAL_REQUIRED");
+  assert.equal(allocStatus({ allowed: 5, approval: 3 }), "ALLOWED");
   assert.equal(allocClassOf("SALE", "ALLOWED"), "SALE_OK");
   assert.equal(allocClassOf("NORMAL", "ALLOWED"), "OK_NORMAL");
   assert.equal(allocClassOf("SALE", "APPROVAL_REQUIRED"), "APPLY");

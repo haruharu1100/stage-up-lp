@@ -45,6 +45,17 @@ export function brandStatus(b) {
   return "UNKNOWN";
 }
 
+// 配分に使う状態（2026-09-27）: 商品により異なるブランドは多数派で決める
+//   （例: エレコム 出品可能2・許可が必要68 → 許可が必要として扱う）
+export function allocStatus(b) {
+  if (!b) return "UNKNOWN";
+  const ok = Number(b.allowed || 0), ap = Number(b.approval || 0), rs = Number(b.restricted || 0);
+  if (ok > 0 && ok >= ap + rs) return "ALLOWED";
+  if (ap > 0 && ap >= rs) return "APPROVAL_REQUIRED";
+  if (rs > 0) return "RESTRICTED";
+  return "UNKNOWN";
+}
+
 export function allocClassOf(route, status) {
   if (status === "ALLOWED" || status === "MIXED") return route === "SALE" ? "SALE_OK" : "OK_NORMAL";
   if (status === "APPROVAL_REQUIRED") return "APPLY";
