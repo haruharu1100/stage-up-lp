@@ -125,12 +125,12 @@ async function enqueue(task, it) {
   const econ = bestEconomics(await economicsFor(it, ex));
   const prio = priorityOf(it, task._route, econ);
   // Keepaを使う前の配分クラス（ブランドの出品可否 × 経路）
-  const cls = await classifyQueueItem(it.name, task._route);
+  const cls = await classifyQueueItem(it, task._route, ex);
   if (!ex) {
     await run(
-      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at, first_enqueued_at, route, priority, alloc_class, brand_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'), datetime('now'), ?, ?, ?, ?)`,
-      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price, task._route, prio, cls.allocClass, cls.brandKey]
+      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at, first_enqueued_at, route, priority, alloc_class, brand_key, alloc_basis)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'), datetime('now'), ?, ?, ?, ?, ?)`,
+      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price, task._route, prio, cls.allocClass, cls.brandKey, cls.basis]
     );
     return "new";
   }
@@ -138,8 +138,8 @@ async function enqueue(task, it) {
   const due = !ex.next_check_at || Date.parse(String(ex.next_check_at).replace(" ", "T") + "Z") <= Date.now();
   if (ex.status !== "pending" && (priceChanged || due || ex.status === "stale")) {
     await run(
-      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now'), route=COALESCE(route, ?), priority=?, keepa_tokens=0, alloc_class=?, brand_key=? WHERE id=?`,
-      [payload, it.price, task._route, prio, cls.allocClass, cls.brandKey, ex.id]
+      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now'), route=COALESCE(route, ?), priority=?, keepa_tokens=0, alloc_class=?, brand_key=?, alloc_basis=? WHERE id=?`,
+      [payload, it.price, task._route, prio, cls.allocClass, cls.brandKey, cls.basis, ex.id]
     );
     return "requeued";
   }
@@ -325,7 +325,7 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     brand: info.brand || null,
     listing_status: ctx.listing ? ctx.listing.status : null,
     listing_reasons: ctx.listing && ctx.listing.reasons.length ? ctx.listing.reasons.join(" / ") : null,
-    listing_checked_at: ctx.listing ? new Date().toISOString() : null,
+    listing_checked_at: ctx.listing ? ctx.listing.checkedAt || null : null,
     breakeven_json: d.unknownItems && d.unknownItems.length ? JSON.stringify(breakevenUnknownCosts(d)) : null,
     package_dims_json: info.packageDims ? JSON.stringify(info.packageDims) : null,
   };
@@ -484,12 +484,15 @@ export async function processQueueItem(row, ctx = {}) {
   }
   // 出品可否（2026-09-27〜 照合できた商品はすべて確認し、ブランド単位で学習する。ASINごとに7日キャッシュ）
   const taskBrand = String(keywordFromTaskUrl(task.url, task.name) || "").split(/\s+/)[0] || null;
-  const listing = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: !!ctx.skipEconomics });
+  const listing0 = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: !!ctx.skipEconomics });
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
   if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY", asin: info.asin, matchStatus: info.matchStatus };
   // 出品できるか（2026-09-26）: 再確認済み利益候補は「出品可能」が確認できたものだけ。
   //   許可が必要・制限あり → 要確認へ / 確認できない → 条件付き止まり（出品できる扱いにしない）
+  // 再確認済み利益候補にする直前は、出品制限をキャッシュを使わず確認し直す（2026-09-27）
+  let listing = listing0;
+  if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT && listing0.cached) listing = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: true });
   if (listing.status === "APPROVAL_REQUIRED" || listing.status === "RESTRICTED") {
     if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) {
       gate.category = GATE_CATEGORY.MANUAL_REVIEW;
@@ -530,6 +533,7 @@ async function pickOne(cls, excludeIds) {
   for (const c of FALLBACK[cls] || [cls]) {
     const r = await get(
       `SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(alloc_class, 'EXPLORE') = ? ${not}
+         AND last_seen_at > datetime('now', '-${QUEUE_STALE_HOURS - 1} hours')
        ORDER BY COALESCE(priority, 0) DESC, last_seen_at ASC, id ASC LIMIT 1`,
       [c]
     );
@@ -549,7 +553,8 @@ async function claimBatch(n) {
   }
   const claimed = [];
   for (const r of rows) {
-    const u = await run("UPDATE crawl_queue SET status = 'processing', attempts = attempts + 1, processed_at = datetime('now') WHERE id = ? AND status = 'pending'", [r.id]);
+    // alloc_slot = どの枠として取り出したか。実際のクラス(alloc_class)と違えば「穴埋め」として別に数える
+    const u = await run("UPDATE crawl_queue SET status = 'processing', attempts = attempts + 1, processed_at = datetime('now'), alloc_slot = ? WHERE id = ? AND status = 'pending'", [r._slot || null, r.id]);
     if (u.changes > 0) claimed.push(r);
   }
   return claimed;
@@ -728,6 +733,48 @@ export async function taskYields() {
   return out;
 }
 
+// 有望 = 出品可能をASINで確認済み / 直近の採算で仕入れ値が上限以下（優先度に+30） / 特価経路でJANあり
+const REFRESH_PER_RUN = Math.max(0, parseInt(process.env.REFRESH_PER_RUN || "60", 10) || 60);
+export async function refreshPromising(limit = REFRESH_PER_RUN) {
+  if (!limit) return { tried: 0 };
+  const { refetchOffer } = await import("./reverify.mjs");
+  const rows = await all(
+    `SELECT * FROM crawl_queue
+     WHERE (status = 'stale' OR (status = 'pending' AND last_seen_at <= datetime('now', '-${QUEUE_STALE_HOURS - 2} hours')))
+       AND last_seen_at > datetime('now', '-7 days')
+       AND (refreshed_at IS NULL OR refreshed_at < datetime('now', '-24 hours'))
+       AND (alloc_class IN ('SALE_OK','OK_NORMAL') OR COALESCE(priority,0) >= 70 OR (route = 'SALE' AND COALESCE(json_extract(payload_json,'$.jan'),'') <> ''))
+     ORDER BY (alloc_class IN ('SALE_OK','OK_NORMAL')) DESC, COALESCE(priority,0) DESC, last_seen_at DESC LIMIT ?`,
+    [limit]
+  );
+  const out = { tried: rows.length, requeued: 0, soldOut: 0, failed: 0 };
+  for (const q of rows) {
+    let it = {};
+    try { it = JSON.parse(q.payload_json || "{}"); } catch {}
+    let re;
+    try {
+      re = await refetchOffer(q, it);
+    } catch (e) {
+      re = { item: null, reason: String(e.message || e) };
+    }
+    if (re.item && re.item.inStock !== false) {
+      const fresh = { ...it, ...re.item };
+      delete fresh.observedAt;
+      await run(
+        `UPDATE crawl_queue SET payload_json = ?, price = ?, status = 'pending', attempts = 0, enqueued_at = datetime('now'), last_seen_at = datetime('now'), refreshed_at = datetime('now'), result = NULL WHERE id = ?`,
+        [JSON.stringify(fresh), fresh.price, q.id]
+      );
+      out.requeued++;
+    } else {
+      await run(`UPDATE crawl_queue SET status = 'stale', refreshed_at = datetime('now'), result = ?, last_error = ? WHERE id = ?`,
+        [re.soldOut || (re.item && re.item.inStock === false) ? "REFRESH_SOLD_OUT" : "REFRESH_FAILED", (re.reason || "").slice(0, 200), q.id]);
+      if (re.soldOut || (re.item && re.item.inStock === false)) out.soldOut++; else out.failed++;
+    }
+    await sleep(1100); // 公式APIは1回/秒
+  }
+  return out;
+}
+
 export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
   const expired = await expireStale();
   let reclass = null;
@@ -742,7 +789,13 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
   const dailyCap = Math.max(200, Number(await getSetting("daily_inflow_cap")) || 2500);
   const inflowTodayRow = await get("SELECT COUNT(*) AS c FROM crawl_queue WHERE date(enqueued_at, '+9 hours') = date('now', '+9 hours')");
   let inflowToday = Number(inflowTodayRow?.c || 0);
-  const runInflowCap = Math.max(0, Math.min(dailyCap - inflowToday, Math.ceil(dailyCap / 8)));
+  // さらに実測の処理速度で下げる: 直近3時間の処理件数/時 × 20時間 − まだ有効な未処理 ＝ 鮮度24時間の間に処理できる余地
+  const rateRow = await get("SELECT COUNT(*) AS c FROM crawl_queue WHERE status IN ('done','failed') AND processed_at > datetime('now','-3 hours')");
+  const ratePerHour = Number(rateRow?.c || 0) / 3;
+  const validRow = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE status = 'pending' AND last_seen_at > datetime('now', '-${QUEUE_STALE_HOURS} hours')`);
+  const validPending = Number(validRow?.c || 0);
+  const headroom = Math.max(0, Math.round(ratePerHour * 20) - validPending);
+  const runInflowCap = Math.max(0, Math.min(dailyCap - inflowToday, Math.ceil(dailyCap / 8), headroom));
   let runInflow = 0;
   if (runInflowCap <= 0) backpressure = true;
   const allTasks = await listCrawlTasks();
@@ -791,6 +844,9 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
       fetchSummary.skippedForBackpressure = tasks.length - fetchSummary.fetched;
       fetchSummary.queueCap = queueCapNow;
       fetchSummary.dailyInflowCap = dailyCap;
+      fetchSummary.ratePerHour = Math.round(ratePerHour);
+      fetchSummary.validPending = validPending;
+      fetchSummary.runInflowCap = runInflowCap;
       fetchSummary.inflowToday = inflowToday + runInflow;
       fetchSummary.processedPerDay = processedPerDay;
       break;
@@ -817,6 +873,12 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
       "INSERT INTO source_fetch_log (task_id, supplier_id, method, outcome, reason, items, new_items, task_count) VALUES (NULL, NULL, 'none', 'LOW_YIELD_SKIP', ?, 0, 0, ?)",
       [`直近7日で照合${LOW_YIELD_MIN}件以上（経路全体なら${LOW_YIELD_ROUTE_MIN}件以上）・保存候補0件の検索語は24時間に1回だけ取得（タスク ${lowYieldSkipped.slice(0, 60).join(",")}${lowYieldSkipped.length > 60 ? "…" : ""}）`, lowYieldSkipped.length]
     );
+  }
+  // 有望な商品だけ、期限切れ（または期限間近）でも仕入れ価格と在庫を取り直してキューに戻す（Keepaは使わない）
+  try {
+    fetchSummary.refresh = await refreshPromising(REFRESH_PER_RUN);
+  } catch (e) {
+    fetchSummary.refresh = { error: String(e.message || e).slice(0, 120) };
   }
   const proc = await processQueue(budget, {
     runId,

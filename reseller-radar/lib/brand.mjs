@@ -56,11 +56,15 @@ export function allocStatus(b) {
   return "UNKNOWN";
 }
 
-export function allocClassOf(route, status) {
-  if (status === "ALLOWED" || status === "MIXED") return route === "SALE" ? "SALE_OK" : "OK_NORMAL";
-  if (status === "APPROVAL_REQUIRED") return "APPLY";
-  if (status === "RESTRICTED") return "BLOCKED";
-  return "EXPLORE";
+// 配分クラス（2026-09-27 改）: 「出品可能」の枠に入れるのは、対象ASINについて
+//   この出品者・日本市場・新品で出品制限の確認に成功し、制限が無かったもの（asinStatus=ALLOWED）だけ。
+//   ブランドの多数派（brandHint）は探索の順番の参考にだけ使い、出品可能とは扱わない。未確認・エラーは「不明」。
+export function allocClassOf(route, asinStatus, brandHint = null) {
+  if (asinStatus === "ALLOWED") return { cls: route === "SALE" ? "SALE_OK" : "OK_NORMAL", basis: "ASIN" };
+  if (asinStatus === "APPROVAL_REQUIRED") return { cls: "APPLY", basis: "ASIN" };
+  if (asinStatus === "RESTRICTED") return { cls: "BLOCKED", basis: "ASIN" };
+  if (brandHint === "APPROVAL_REQUIRED") return { cls: "APPLY", basis: "BRAND_HINT" };
+  return { cls: "EXPLORE", basis: brandHint ? "BRAND_HINT" : "NONE" };
 }
 
 // 初期配分 60/20/20 を10枠の並びにしたもの。各枠が空なら後ろの代わりを順に使う。

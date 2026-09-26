@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const MIGRATIONS = [
   {
@@ -250,6 +250,18 @@ export const MIGRATIONS = [
       ["kpi_daily", "alloc_metrics_json", "TEXT"],
     ],
     postSql: [`CREATE INDEX IF NOT EXISTS ix_crawl_queue_alloc ON crawl_queue(status, alloc_class, priority)`],
+  },
+  {
+    version: 8,
+    name: "2026-09-27 出品可能枠はASIN単位の確認のみ・枠の穴埋めを別記録",
+    sql: [],
+    columns: [
+      ["crawl_queue", "alloc_basis", "TEXT"], // ASIN（この出品者・日本・新品で出品制限を確認済み） / BRAND_HINT（ブランドの多数派＝探索の参考） / NONE
+      ["crawl_queue", "alloc_slot", "TEXT"], // どの枠として取り出したか（枠と実際のクラスが違えば穴埋め）
+      ["crawl_queue", "refreshed_at", "TEXT"], // 期限切れ前後に仕入れ価格・在庫を取り直した時刻
+      ["asin_listing", "condition_type", "TEXT"],
+      ["asin_listing", "marketplace_id", "TEXT"],
+    ],
   },
 ];
 

@@ -32,7 +32,7 @@ export async function expireFinding(f, code, text, evidence = null, by = "system
 }
 
 // 取得元から同じオファーを取り直す。戻り値: 最新の item（共通形式）| null（取り直せない）
-async function refetchOffer(q, it) {
+export async function refetchOffer(q, it) {
   const access = resolveAccess(q.supplier_id);
   if (!access.method) return { item: null, reason: access.reason };
   if (access.method === "api" && access.kind === "rakuten") {

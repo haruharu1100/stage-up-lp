@@ -213,6 +213,8 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
 export async function computeAllocMetrics(qWhere, fWhere) {
   const q = await all(
     `SELECT COALESCE(alloc_class,'(旧・未分類)') AS cls, COUNT(*) AS processed, SUM(COALESCE(keepa_tokens,0)) AS tokens,
+            SUM(alloc_slot IS NOT NULL AND alloc_slot <> COALESCE(alloc_class,'')) AS as_fill,
+            SUM(alloc_basis = 'ASIN') AS basis_asin, SUM(alloc_basis = 'BRAND_HINT') AS basis_hint,
             SUM(result LIKE 'HOLD%') AS held, SUM(result='EXCLUDED') AS excluded, SUM(result='NO_MATCH') AS nomatch, SUM(result='CONDITION_SKIP') AS cskip
      FROM crawl_queue WHERE status IN ('done','failed') AND result IS NOT NULL AND ${qWhere} GROUP BY 1`
   );
@@ -224,7 +226,7 @@ export async function computeAllocMetrics(qWhere, fWhere) {
      FROM findings f WHERE f.expired_at IS NULL AND ${fWhere} GROUP BY 1`
   );
   const out = {};
-  for (const r of q) out[r.cls] = { cls: r.cls, processed: Number(r.processed), tokens: Number(r.tokens || 0), held: Number(r.held || 0), excluded: Number(r.excluded || 0), nomatch: Number(r.nomatch || 0), conditionSkip: Number(r.cskip || 0), primary: 0, conditional: 0, manual: 0 };
+  for (const r of q) out[r.cls] = { cls: r.cls, processed: Number(r.processed), tokens: Number(r.tokens || 0), asFill: Number(r.as_fill || 0), basisAsin: Number(r.basis_asin || 0), basisHint: Number(r.basis_hint || 0), held: Number(r.held || 0), excluded: Number(r.excluded || 0), nomatch: Number(r.nomatch || 0), conditionSkip: Number(r.cskip || 0), primary: 0, conditional: 0, manual: 0 };
   for (const r of f) Object.assign((out[r.cls] ||= { cls: r.cls, processed: 0, tokens: 0 }), { primary: Number(r.primary_items), conditional: Number(r.conditional), manual: Number(r.manual) });
   const total = Object.values(out).reduce((a, m) => a + m.processed, 0);
   for (const m of Object.values(out)) {
@@ -232,4 +234,12 @@ export async function computeAllocMetrics(qWhere, fWhere) {
     m.primaryPer100Tokens = m.tokens ? Math.round((m.primary / m.tokens) * 10000) / 100 : null;
   }
   return Object.values(out);
+}
+
+// 枠ごとの埋まり方（どの枠で取り出し、実際はどのクラスの商品だったか）。穴埋めは別に数える。
+export async function computeSlotFill(qWhere) {
+  return all(
+    `SELECT alloc_slot AS slot, COALESCE(alloc_class,'?') AS cls, COUNT(*) AS n, SUM(COALESCE(keepa_tokens,0)) AS tokens
+     FROM crawl_queue WHERE status IN ('done','failed') AND result IS NOT NULL AND alloc_slot IS NOT NULL AND ${qWhere} GROUP BY 1,2 ORDER BY 1,2`
+  );
 }

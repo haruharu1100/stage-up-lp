@@ -177,10 +177,10 @@ test("配分: 60/20/20 は10枠で 6/2/2、ブランド推定と配分クラス"
   const { allocStatus } = await import("../lib/brand.mjs");
   assert.equal(allocStatus({ allowed: 2, approval: 68 }), "APPROVAL_REQUIRED");
   assert.equal(allocStatus({ allowed: 5, approval: 3 }), "ALLOWED");
-  assert.equal(allocClassOf("SALE", "ALLOWED"), "SALE_OK");
-  assert.equal(allocClassOf("NORMAL", "ALLOWED"), "OK_NORMAL");
-  assert.equal(allocClassOf("SALE", "APPROVAL_REQUIRED"), "APPLY");
-  assert.equal(allocClassOf("SALE", "UNKNOWN"), "EXPLORE");
+  assert.equal(allocClassOf("SALE", "ALLOWED").cls, "SALE_OK");
+  assert.equal(allocClassOf("NORMAL", "ALLOWED").cls, "OK_NORMAL");
+  assert.equal(allocClassOf("SALE", "APPROVAL_REQUIRED").cls, "APPLY");
+  assert.equal(allocClassOf("SALE", "UNKNOWN").cls, "EXPLORE");
 });
 
 test("配分: 取り出しは 6/2/2 の順で、空のクラスは代わりを取る", async () => {
@@ -200,4 +200,13 @@ test("配分: 取り出しは 6/2/2 の順で、空のクラスは代わりを�
   for (let i = 0; i < 5; i++) await add(`x${i}`, "EXPLORE");
   await processQueue(createBudget({ maxMs: 60000, maxItems: 5, tokenFloor: 0 }));
   assert.equal((await db.get("SELECT COUNT(*) n FROM crawl_queue WHERE status='done'")).n, 5);
+});
+
+test("出品可能枠: ASINで確認済みのALLOWEDだけ。ブランド多数派は参考、不明は出品可能にしない", async () => {
+  const { allocClassOf } = await import("../lib/brand.mjs");
+  assert.deepEqual(allocClassOf("SALE", "ALLOWED", null), { cls: "SALE_OK", basis: "ASIN" });
+  assert.deepEqual(allocClassOf("SALE", "UNKNOWN", "ALLOWED"), { cls: "EXPLORE", basis: "BRAND_HINT" });
+  assert.deepEqual(allocClassOf("NORMAL", "UNKNOWN", null), { cls: "EXPLORE", basis: "NONE" });
+  assert.deepEqual(allocClassOf("SALE", "UNKNOWN", "APPROVAL_REQUIRED"), { cls: "APPLY", basis: "BRAND_HINT" });
+  assert.deepEqual(allocClassOf("SALE", "RESTRICTED", "ALLOWED"), { cls: "BLOCKED", basis: "ASIN" });
 });
