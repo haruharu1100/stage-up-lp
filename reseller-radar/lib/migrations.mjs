@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const MIGRATIONS = [
   {
@@ -208,7 +208,17 @@ export const MIGRATIONS = [
 // db.js から呼ばれる。client は @libsql/client、hasColumn(table,col) を渡す。
 export async function runMigrations(client, { addColumnIfMissing, getVersion, setVersion }) {
   const current = Number(await getVersion()) || 0;
-  const applied = [];
+  const applied = [  {
+    version: 6,
+    name: "2026-09-26 出品可否（出品制限）の確認結果",
+    sql: [],
+    columns: [
+      ["findings", "listing_status", "TEXT"], // ALLOWED / APPROVAL_REQUIRED / RESTRICTED / UNKNOWN
+      ["findings", "listing_reasons", "TEXT"],
+      ["findings", "listing_checked_at", "TEXT"],
+    ],
+  },
+];
   for (const m of MIGRATIONS) {
     if (m.version <= current) continue;
     for (const sql of m.sql) await client.execute(sql);

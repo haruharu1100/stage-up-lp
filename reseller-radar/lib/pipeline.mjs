@@ -20,6 +20,7 @@ import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./cr
 import { lookupProduct, judge, fetchImageByAsin, amazonPackCount } from "./amazon.js";
 import { extractPackCount } from "./match.mjs";
 import { getConfirmedFees } from "./spapi-fees.mjs";
+import { getListingRestriction } from "./spapi-restrictions.mjs";
 import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
 import { classifyRestrictedFood } from "./category-filter.mjs";
 import { conditionFlags } from "./condition.mjs";
@@ -317,6 +318,9 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     purchasable_qty: null, // 購入可能数量は取得元から取れない（不明）
     run_id: ctx.runId || null,
     route: ctx.route || null,
+    listing_status: ctx.listing ? ctx.listing.status : null,
+    listing_reasons: ctx.listing && ctx.listing.reasons.length ? ctx.listing.reasons.join(" / ") : null,
+    listing_checked_at: ctx.listing ? new Date().toISOString() : null,
     breakeven_json: d.unknownItems && d.unknownItems.length ? JSON.stringify(breakevenUnknownCosts(d)) : null,
     package_dims_json: info.packageDims ? JSON.stringify(info.packageDims) : null,
   };
@@ -366,6 +370,8 @@ export async function processQueueItem(row, ctx = {}) {
     `SELECT t.*, s.name AS supplier_name FROM tasks t LEFT JOIN suppliers s ON s.id = t.supplier_id WHERE t.id = ?`,
     [row.task_id]
   )) || { id: row.task_id, supplier_id: row.supplier_id, supplier_name: row.supplier_name, ship_method: "FBA" };
+  // ★2026-09-26: 仕入れ価格を確認した時刻は「取得した時刻（last_seen_at）」。処理した時刻にすると実際より新しく見える。
+  if (!it.observedAt && row.last_seen_at) it.observedAt = new Date(Date.parse(String(row.last_seen_at).replace(" ", "T") + "Z")).toISOString();
   if (it.inStock === false) return { code: "SOLD_OUT" };
   if (it.condition === "used" || (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name))) return { code: "NOT_NEW" };
   // 状態が理由で「再確認済み利益候補」になり得ない商品は、Keepa（名前検索10トークン）を使う前に外す。
@@ -474,7 +480,21 @@ export async function processQueueItem(row, ctx = {}) {
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
   if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY", asin: info.asin, matchStatus: info.matchStatus };
-  const saved = await saveFinding(task, it, info, verdict, gate, ctx);
+  // 出品できるか（2026-09-26）: 再確認済み利益候補は「出品可能」が確認できたものだけ。
+  //   許可が必要・制限あり → 要確認へ / 確認できない → 条件付き止まり（出品できる扱いにしない）
+  const listing = await getListingRestriction(info.asin);
+  if (listing.status === "APPROVAL_REQUIRED" || listing.status === "RESTRICTED") {
+    if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) {
+      gate.category = GATE_CATEGORY.MANUAL_REVIEW;
+      gate.isDeal = 0;
+    }
+    gate.reasons = [...(gate.reasons || []), `出品できない（${listing.reasons.join(" / ") || listing.status}）`];
+  } else if (listing.status !== "ALLOWED" && gate.category === GATE_CATEGORY.VERIFIED_PROFIT) {
+    gate.category = GATE_CATEGORY.CONDITIONAL;
+    gate.isDeal = 0;
+    gate.reasons = [...(gate.reasons || []), `出品可否を確認できない（${listing.reasons.join(" / ")}）`];
+  }
+  const saved = await saveFinding(task, it, info, verdict, gate, { ...ctx, listing });
   if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT) await saveNotification(task, it, info, verdict);
   if (ctx.onSaved) await ctx.onSaved({ category: gate.category, isNew: saved.isNew, findingId: saved.id });
   return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew, asin: info.asin, matchStatus: info.matchStatus };
@@ -485,13 +505,24 @@ export async function processQueueItem(row, ctx = {}) {
 //   30分後に 'pending' へ戻して再開する。
 const CONCURRENCY = Math.max(1, Math.min(6, parseInt(process.env.CRAWL_CONCURRENCY || "3", 10) || 3));
 
-// 取り出す順番（2026-09-26 改）: 優先度（JAN/型番で特定できる・特価経路・採算まで近い）の高い順。
-//   ただし毎回1件は「優先度に関係なく最も古い商品」を取る探索枠にして、新しい商品群が後回しになり続けないようにする。
+// 取り出す順番（2026-09-26 再改）: 優先度（JAN/型番・特価・採算まで近い）の高い順、同じ優先度なら価格の期限が近い順。
+//   5回に1回は「探索枠」として、直近7日で照合数が最も少ない検索語（アウトレット以外）の商品を1件取る。
+//   （旧: 毎回1件を最古の商品に充てていたが、最古はアウトレット等の低優先度に偏り、処理枠の約3割を使っていた）
+let _claimCount = 0;
 async function claimBatch(n) {
-  const explore = await all("SELECT * FROM crawl_queue WHERE status = 'pending' ORDER BY enqueued_at ASC, id ASC LIMIT 1");
+  _claimCount++;
+  let explore = [];
+  if (_claimCount % 5 === 0) {
+    explore = await all(
+      `SELECT q.* FROM crawl_queue q
+       LEFT JOIN (SELECT task_id, COUNT(*) AS c FROM crawl_queue WHERE processed_at > datetime('now','-7 days') AND status IN ('done','failed') GROUP BY task_id) t ON t.task_id = q.task_id
+       WHERE q.status = 'pending' AND COALESCE(q.route,'') <> 'OUTLET'
+       ORDER BY COALESCE(t.c, 0) ASC, q.last_seen_at DESC LIMIT 1`
+    );
+  }
   const rest = await all(
     `SELECT * FROM crawl_queue WHERE status = 'pending' ${explore.length ? `AND id <> ${Number(explore[0].id)}` : ""}
-     ORDER BY COALESCE(priority, 0) DESC, enqueued_at ASC, id ASC LIMIT ?`,
+     ORDER BY COALESCE(priority, 0) DESC, last_seen_at ASC, id ASC LIMIT ?`,
     [Math.max(0, n - explore.length)]
   );
   const rows = [...rest, ...explore];
@@ -630,7 +661,15 @@ export async function expireStale() {
 //   Keepaの上限（名前検索なら約2,900件/日、JANなら最大約28,800件/日）に対し、1巡回で5,000件以上取得して
 //   2万件以上たまり、古い価格のまま待つ商品が増えていた。
 const QUEUE_HIGH_WATER = Math.max(500, parseInt(process.env.QUEUE_HIGH_WATER || "3000", 10) || 3000);
-const QUEUE_STALE_HOURS = Math.max(6, parseInt(process.env.QUEUE_STALE_HOURS || "48", 10) || 48);
+// 取得の上限を処理能力に合わせる（2026-09-26）: 直近24時間の処理件数の半日分（最低500・最大 QUEUE_HIGH_WATER）。
+//   鮮度24時間の間に処理しきれない量を取らない。
+export async function queueCap() {
+  const r = await get("SELECT COUNT(*) AS c FROM crawl_queue WHERE status IN ('done','failed') AND processed_at > datetime('now','-24 hours')");
+  const perDay = Number(r?.c || 0);
+  return { perDay, cap: Math.min(QUEUE_HIGH_WATER, Math.max(500, Math.round(perDay / 2))) };
+}
+// ★2026-09-26: 48→24時間。候補の表示鮮度（FRESH_HOURS=24）を過ぎた価格で照合しても、保存した瞬間に失効するだけでKeepaが無駄になる。
+const QUEUE_STALE_HOURS = Math.max(6, parseInt(process.env.QUEUE_STALE_HOURS || String(FRESH_HOURS), 10) || FRESH_HOURS);
 
 // 取得から QUEUE_STALE_HOURS 以上たっても未処理の商品は「古い」として処理対象から外す（行は残す）。
 //   次にその商品が取得されたときに新しい価格で pending に戻る。
@@ -671,8 +710,9 @@ export async function taskYields() {
 export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
   const expired = await expireStale();
   const staled = await markStaleQueue();
-  const pendingNow = (await queueStats()).pending;
-  const backpressure = pendingNow >= QUEUE_HIGH_WATER;
+  let pendingNow = (await queueStats()).pending;
+  const { cap: queueCapNow, perDay: processedPerDay } = await queueCap();
+  let backpressure = pendingNow >= queueCapNow;
   const allTasks = await listCrawlTasks();
   // 取得方法が無い取得元（公式APIの認証待ち・規約未確認）は、タスクごとに問い合わせず1行にまとめて記録する。
   const blocked = {};
@@ -716,7 +756,9 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
       continue;
     }
     if (backpressure) {
-      fetchSummary.skippedForBackpressure = tasks.length;
+      fetchSummary.skippedForBackpressure = tasks.length - fetchSummary.fetched;
+      fetchSummary.queueCap = queueCapNow;
+      fetchSummary.processedPerDay = processedPerDay;
       break;
     }
     if (Date.now() >= fetchDeadline) break;
@@ -730,6 +772,8 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     else if (["WAITING_CREDENTIALS", "TERMS_UNVERIFIED", "PROHIBITED"].includes(r.outcome)) fetchSummary.waiting++;
     else fetchSummary.failed++;
     fetchSummary.newItems += r.newItems || 0;
+    pendingNow += r.newItems || 0;
+    if (pendingNow >= queueCapNow) backpressure = true; // 取得の途中でも上限に達したら止める
     if (onProgress) await onProgress({ phase: "fetch", done: fetchSummary.fetched, total: tasks.length, fetchSummary });
   }
   if (lowYieldSkipped.length) {

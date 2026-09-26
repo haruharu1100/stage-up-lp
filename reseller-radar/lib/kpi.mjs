@@ -81,8 +81,10 @@ export async function computeKpiForDay(day = todayJst()) {
   const first_result_sec = fr && fr.s != null ? Math.round(Number(fr.s)) : null;
 
   // 主指標
+  // ★2026-09-26 本人指定の主指標: 再確認済み・出品可能・必要費用を反映済み（未確認費用なし）の新規利益商品数（重複なしASIN）
   const primary_kpi = await n(
-    `SELECT COUNT(DISTINCT asin) FROM findings WHERE display_category = 'VERIFIED_PROFIT' AND expired_at IS NULL AND ${inDay("first_found_at")}`
+    `SELECT COUNT(DISTINCT asin) FROM findings WHERE display_category = 'VERIFIED_PROFIT' AND expired_at IS NULL
+       AND listing_status = 'ALLOWED' AND COALESCE(unknown_costs, '') = '' AND ${inDay("first_found_at")}`
   );
 
   const route_metrics = await computeRouteMetrics(day);
@@ -136,17 +138,25 @@ export async function computeRouteMetrics(day = todayJst()) {
   const verified = await all(
     `SELECT COALESCE(f.route, q.route, 'UNKNOWN') AS route, COALESCE(q.source,'?') AS source, COUNT(DISTINCT f.asin) AS c
      FROM findings f LEFT JOIN crawl_queue q ON q.offer_key = f.offer_key
-     WHERE f.display_category = 'VERIFIED_PROFIT' AND f.expired_at IS NULL AND ${JSTd("f.first_found_at")} GROUP BY 1,2`,
+     WHERE f.display_category = 'VERIFIED_PROFIT' AND f.expired_at IS NULL AND f.listing_status = 'ALLOWED' AND COALESCE(f.unknown_costs,'') = ''
+       AND ${JSTd("f.first_found_at")} GROUP BY 1,2`,
+    [day]
+  );
+  const others = await all(
+    `SELECT COALESCE(f.route, q.route, 'UNKNOWN') AS route, COALESCE(q.source,'?') AS source, f.display_category AS cat, COUNT(DISTINCT f.asin) AS c
+     FROM findings f LEFT JOIN crawl_queue q ON q.offer_key = f.offer_key
+     WHERE f.display_category IN ('CONDITIONAL','MANUAL_REVIEW') AND f.expired_at IS NULL AND ${JSTd("f.first_found_at")} GROUP BY 1,2,3`,
     [day]
   );
   const out = {};
-  const slot = (r) => (out[`${r.route}|${r.source}`] ||= { route: r.route, source: r.source, newInflow: 0, requeued: 0, processed: 0, keepaTokens: 0, pending: 0, oldestWaitMin: null, verified: 0, results: {} });
+  const slot = (r) => (out[`${r.route}|${r.source}`] ||= { route: r.route, source: r.source, newInflow: 0, requeued: 0, processed: 0, keepaTokens: 0, pending: 0, oldestWaitMin: null, verified: 0, conditional: 0, manualReview: 0, results: {} });
   for (const r of inflow) slot(r).newInflow = Number(r.c);
   for (const r of requeued) slot(r).requeued = Number(r.c);
   for (const r of processed) Object.assign(slot(r), { processed: Number(r.c), keepaTokens: Number(r.tokens || 0) });
   for (const r of results) slot(r).results[r.result] = Number(r.c);
   for (const r of waits) Object.assign(slot(r), { pending: Number(r.pending), oldestWaitMin: r.oldest ? Math.round((Date.now() - Date.parse(String(r.oldest).replace(" ", "T") + "Z")) / 60000) : null });
   for (const r of verified) slot(r).verified = Number(r.c);
+  for (const r of others) slot(r)[r.cat === "CONDITIONAL" ? "conditional" : "manualReview"] = Number(r.c);
   for (const m of Object.values(out)) {
     m.inflowPerHour = Math.round(((m.newInflow + m.requeued) / h) * 10) / 10;
     m.processedPerHour = Math.round((m.processed / h) * 10) / 10;
@@ -170,6 +180,13 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
     [day]
   );
   const reverified = rv.length;
+  // 候補の失効率 = 当日失効した候補 ÷（当日失効 ＋ 日の終わりに有効な候補）
+  const expiredToday = await get(`SELECT COUNT(DISTINCT target_id) AS c FROM candidate_status_log WHERE new_status = 'EXPIRED' AND ${JSTd("decided_at")}`, [day]);
+  const activeNow = await get(`SELECT COUNT(*) AS c FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL`);
+  const staleQueue = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE status = 'stale' AND ${JSTd("processed_at")}`, [day]);
+  const savedCond = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'CONDITIONAL' AND expired_at IS NULL AND ${JSTd("first_found_at")}`, [day]);
+  const savedManual = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'MANUAL_REVIEW' AND expired_at IS NULL AND ${JSTd("first_found_at")}`, [day]);
+  const ex = Number(expiredToday?.c || 0), act = Number(activeNow?.c || 0);
   const stillBuyable = rv.filter((r) => r.reason_code === "REVERIFIED" && r.new_status && r.new_status !== "EXPIRED").length;
   return {
     newInflow: Number(inflow?.c || 0),
@@ -181,5 +198,11 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
     keepaTokens: keepa_tokens,
     reverified,
     buyableRatio: reverified ? Math.round((stillBuyable / reverified) * 1000) / 10 : null,
+    inflowMinusProcessed: Number(inflow?.c || 0) - Number(processed?.c || 0),
+    queueStaled: Number(staleQueue?.c || 0),
+    candidatesExpired: ex,
+    candidateExpiryRate: ex + act ? Math.round((ex / (ex + act)) * 1000) / 10 : null,
+    newConditional: Number(savedCond?.c || 0),
+    newManualReview: Number(savedManual?.c || 0),
   };
 }

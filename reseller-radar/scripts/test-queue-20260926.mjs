@@ -141,3 +141,13 @@ test("入数違い: Amazon 10個入り ↔ 仕入れ1個は10個分の仕入れ�
   const p = calculateProfit({ salePrice: 2926, buyPrice: 182 * 10, referralFee: 451, fbaFee: 425, supplierShipping: 0 });
   assert.ok(p.grossProfit < 1500);
 });
+
+test("出品可否: 制限なし=ALLOWED、許可が必要=APPROVAL_REQUIRED、応答不明=UNKNOWN（出品できる扱いにしない）", async () => {
+  const { parseRestrictions, getListingRestriction } = await import("../lib/spapi-restrictions.mjs");
+  assert.equal(parseRestrictions({ restrictions: [] }).status, "ALLOWED");
+  assert.equal(parseRestrictions({ restrictions: [{ reasons: [{ message: "このブランドには出品許可が必要です。", reasonCode: "APPROVAL_REQUIRED", links: [{}] }] }] }).status, "APPROVAL_REQUIRED");
+  assert.equal(parseRestrictions({ restrictions: [{ reasons: [{ message: "出品不可", reasonCode: "NOT_ELIGIBLE" }] }] }).status, "RESTRICTED");
+  assert.equal(parseRestrictions({}).status, "UNKNOWN");
+  delete process.env.SP_SELLER_ID;
+  assert.equal((await getListingRestriction("B000000000")).status, "UNKNOWN");
+});

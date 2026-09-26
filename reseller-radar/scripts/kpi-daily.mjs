@@ -28,12 +28,16 @@ const rows = await all("SELECT * FROM kpi_daily ORDER BY day DESC LIMIT 7");
 console.log(`==== KPI（計測開始 ${await getSetting("kpi_started_at")}）====`);
 console.log(`本日の再確認 ${active.length}件: ${JSON.stringify(rvCount)}`);
 const rp = JSON.parse(cur.report_json);
-console.log(`【本日の6項目 ${today}】①流入 ${rp.newInflow}件（うち初登場 ${rp.firstSeenInflow ?? "-"}件） ②処理 ${rp.processed}件 ③キュー残 ${rp.queueRemaining}件 ④再確認済みの新規利益候補 ${rp.newVerifiedCandidates}件 ⑤候補1件当たりKeepa ${rp.keepaTokensPerCandidate ?? "—（候補0件）"} ⑥買える状態だった割合 ${rp.buyableRatio ?? "—"}%（再確認${rp.reverified}件）`);
+// ★報告の並びは固定（2026-09-26 本人指定）。先頭は主指標。0件なら0件と出す。
+console.log(`【主指標 ${today}】再確認済み・出品可能・必要費用を反映済みの新規利益商品: ${rp.newVerifiedCandidates}件`);
+console.log(`【キュー】流入 ${rp.newInflow}件（うち初登場 ${rp.firstSeenInflow ?? "-"}件） − 処理 ${rp.processed}件 = 差 ${rp.inflowMinusProcessed >= 0 ? "+" : ""}${rp.inflowMinusProcessed}件 / 期限切れ（価格が24時間より古い） ${rp.queueStaled}件 / 残り ${rp.queueRemaining}件`);
+console.log(`【候補の失効】当日失効 ${rp.candidatesExpired}件・失効率 ${rp.candidateExpiryRate ?? "-"}% / 再確認で買える状態のまま ${rp.buyableRatio ?? "-"}%（再確認${rp.reverified}件・利益商品の数ではない）`);
+console.log(`【別集計（利益商品ではない）】新規の条件付き候補 ${rp.newConditional}件 / 新規の要確認 ${rp.newManualReview}件`);
 const ku = await get("SELECT * FROM keepa_usage_daily WHERE day = ?", [today]);
 if (ku) console.log(`【Keepa ${today}】実消費 ${ku.tokens_consumed} / 呼び出し ${ku.calls} / キャッシュ命中 ${ku.cache_hits} / 残量(最新) ${ku.tokens_left_last ?? "-"} / 残量(最低) ${ku.tokens_left_min ?? "-"} / 補充待ち ${ku.wait_minutes ?? 0}分`);
-console.log("【経路別】経路|取得元|新規流入/再投入|処理|流入/時|処理/時|未処理(最古分)|Keepa|再確認済み候補|候補/100照合|候補/100トークン");
+console.log("【探索経路別】経路|取得元|処理|Keepa消費|主指標の商品|条件付き|要確認|主指標/100トークン");
 for (const m of JSON.parse(cur.route_metrics_json).rows) {
-  console.log(`${m.route}|${m.source}|${m.newInflow}/${m.requeued}|${m.processed}|${m.inflowPerHour}|${m.processedPerHour}|${m.pending}(${m.oldestWaitMin ?? "-"})|${m.keepaTokens}|${m.verified}|${m.verifiedPer100Matches ?? "-"}|${m.verifiedPer100Tokens ?? "-"}`);
+  console.log(`${m.route}|${m.source}|${m.processed}|${m.keepaTokens}|${m.verified}|${m.conditional}|${m.manualReview}|${m.verifiedPer100Tokens ?? "-"}`);
 }
 console.log("日付 | 主指標 | 再確認済み | 条件付き | 取得 正常/失敗/0件/待ち | 新規/再発見 | 照合 | 未処理(最古分) | Keepa実消費 | 命中率 | 失効 価格/商品違い/費用/他 | 初回表示秒");
 for (const r of rows) {
