@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const MIGRATIONS = [
   {
@@ -165,6 +165,44 @@ export const MIGRATIONS = [
     sql: [],
     columns: [["source_fetch_log", "task_count", "INTEGER"]],
   },
+  {
+    version: 5,
+    name: "2026-09-26 経路別の計測・優先順位・Keepa前の絞り込み・未確認費用の損益分岐",
+    sql: [
+      // ASINごとの直近の採算（Keepa照合の結果）。次に同じ商品が来たとき、Keepaを使う前に
+      // 「未確認費用を0円としても利益基準に届かない価格か」を判定する（届かなければ保留・理由を記録）。
+      `CREATE TABLE IF NOT EXISTS asin_economics (
+        asin TEXT PRIMARY KEY,
+        jan TEXT,
+        match_status TEXT,
+        sale_price INTEGER,               -- 保守的販売想定価格
+        costs_ex_buy INTEGER,             -- 仕入値と仕入送料を除く費用（未確認分は0円＝下限）
+        observed_at TEXT DEFAULT (datetime('now'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_asin_econ_jan ON asin_economics(jan)`,
+    ],
+    // 列を足した後に流すSQL（新しい列を使う索引）
+    postSql: [
+      `CREATE INDEX IF NOT EXISTS ix_crawl_queue_prio ON crawl_queue(status, priority, enqueued_at)`,
+      `CREATE INDEX IF NOT EXISTS ix_crawl_queue_processed ON crawl_queue(processed_at)`,
+    ],
+    columns: [
+      ["crawl_queue", "route", "TEXT"], // SALE（在庫処分・特価・セール）/ OUTLET（アウトレット・訳あり）/ NORMAL
+      ["crawl_queue", "priority", "INTEGER DEFAULT 0"],
+      ["crawl_queue", "keepa_tokens", "INTEGER"], // この1件の照合で実際に消費したKeepaトークン
+      ["crawl_queue", "last_asin", "TEXT"],
+      ["crawl_queue", "last_match_status", "TEXT"],
+      ["crawl_queue", "first_enqueued_at", "TEXT"],
+      ["findings", "breakeven_json", "TEXT"], // 未確認費用の合計が何円までなら利益基準を満たすか
+      ["findings", "package_dims_json", "TEXT"], // Keepaの梱包寸法・重量
+      ["findings", "route", "TEXT"],
+      ["keepa_usage_daily", "tokens_left_last", "INTEGER"],
+      ["keepa_usage_daily", "tokens_left_min", "INTEGER"],
+      ["keepa_usage_daily", "wait_minutes", "INTEGER"],
+      ["kpi_daily", "route_metrics_json", "TEXT"],
+      ["kpi_daily", "report_json", "TEXT"],
+    ],
+  },
 ];
 
 // db.js から呼ばれる。client は @libsql/client、hasColumn(table,col) を渡す。
@@ -175,6 +213,7 @@ export async function runMigrations(client, { addColumnIfMissing, getVersion, se
     if (m.version <= current) continue;
     for (const sql of m.sql) await client.execute(sql);
     for (const [t, c, type] of m.columns) await addColumnIfMissing(t, c, type);
+    for (const sql of m.postSql || []) await client.execute(sql);
     await setVersion(m.version);
     applied.push(m.version);
   }

@@ -2,6 +2,7 @@ import { getSetting, getKeepaCache, setKeepaCache, recordKeepaCall } from "./db.
 import { classifyMatch, classifyJanMatch, priceRatioSanity, extractPackCount, AUTO_ELIGIBLE_STATUSES, extractModelCandidates } from "./match.mjs";
 import { analyzePrice, computeConservativeSalePrice } from "./price-risk.mjs";
 import { calculateProfit, keepaFeesFrom } from "./profit.mjs";
+import { packageDims } from "./breakeven.mjs";
 
 async function getKey() {
   // ★2026-09-25: Keepaキーは公開DBに置かない。Macの secrets.env（環境変数 KEEPA_KEY）だけから読む。
@@ -139,6 +140,7 @@ function parseProduct(product) {
     marketMonthlySold: product.monthlySold != null && Number(product.monthlySold) > 0 ? Number(product.monthlySold) : null,
     numberOfItems: product.numberOfItems != null && Number(product.numberOfItems) > 0 ? Number(product.numberOfItems) : null,
     packageQuantity: product.packageQuantity != null && Number(product.packageQuantity) > 0 ? Number(product.packageQuantity) : null,
+    packageDims: packageDims(product), // 梱包寸法・重量（納品送料の目安用・無ければ null）
     model: product.model || null,
     partNumber: product.partNumber || null,
     salesRank,

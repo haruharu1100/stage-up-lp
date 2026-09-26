@@ -11,7 +11,9 @@
 //     キャンセル・チェックポイント（キューの状態）で制御する。
 //   ・同じASINのKeepa情報はキャッシュで共有し、店舗別オファーは捨てずに全部保存して比較する。
 // =====================================================================
-import { get, all, run, getSetting, flushKeepaUsage } from "./db.js";
+import { get, all, run, getSetting, flushKeepaUsage, keepaItemScope, recordKeepaTokensLeft } from "./db.js";
+import { routeOf, priorityOf, priceCap } from "./route.mjs";
+import { breakevenUnknownCosts } from "./breakeven.mjs";
 import { resolveAccess, SOURCE_POLICY } from "./source-policy.mjs";
 import { searchRakuten, searchYahoo, keywordFromTaskUrl } from "./sources/official-api.mjs";
 import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./crawler.js";
@@ -57,6 +59,7 @@ async function budgetStop(b, { checkTokens = false } = {}) {
   if (b.isCanceled && (await b.isCanceled())) return (b.stopReason = "CANCELED");
   if (checkTokens) {
     b.lastTokens = await keepaTokensLeft();
+    recordKeepaTokensLeft(b.lastTokens);
     if (b.lastTokens != null && b.lastTokens < b.tokenFloor) {
       if (!b.waitForTokens) return (b.stopReason = "KEEPA_TOKENS");
       // 補充を待つ（1分ごとに残量を確認）。時間予算が尽きたら止める。
@@ -66,6 +69,7 @@ async function budgetStop(b, { checkTokens = false } = {}) {
         await sleep(60000);
         b.waitedMs += 60000;
         b.lastTokens = await keepaTokensLeft();
+        recordKeepaTokensLeft(b.lastTokens, 1);
       }
     }
   }
@@ -85,14 +89,43 @@ async function logFetch(task, rec) {
 }
 
 // 1件をキューへ（新規 or 再発見）。戻り値 "new" | "requeued" | "seen"
+// ASINごとの直近の採算（ECON_HOURS以内のものだけ使う）。JANは同じJANの全ASINを返す。
+const ECON_HOURS = 12;
+async function economicsFor(it, row = null) {
+  if (it.jan) {
+    const rows = await all(
+      "SELECT * FROM asin_economics WHERE jan = ? AND match_status = 'JAN_VERIFIED' AND julianday('now') - julianday(observed_at) <= ?",
+      [String(it.jan), ECON_HOURS / 24]
+    );
+    if (rows.length) return rows;
+  }
+  if (row && row.last_asin && row.last_match_status && row.last_match_status !== "NAME_AMBIGUOUS") {
+    const r = await get("SELECT * FROM asin_economics WHERE asin = ? AND julianday('now') - julianday(observed_at) <= ?", [row.last_asin, ECON_HOURS / 24]);
+    if (r) return [r];
+  }
+  return [];
+}
+// 同じJANに複数ASINがあるときは、最も条件の緩い（上限が高い）ものを使う＝取りこぼさない側
+function bestEconomics(rows) {
+  let best = null;
+  for (const r of rows) {
+    const c = priceCap(r);
+    if (c != null && (best == null || c > best.cap)) best = { ...r, cap: c };
+  }
+  return best;
+}
+
 async function enqueue(task, it) {
   const payload = JSON.stringify(it);
-  const ex = await get("SELECT id, status, price, next_check_at FROM crawl_queue WHERE offer_key = ?", [it.offerKey]);
+  if (!task._route) task._route = routeOf(`${keywordFromTaskUrl(task.url, task.name) || ""} ${task.name || ""}`);
+  const ex = await get("SELECT id, status, price, next_check_at, last_asin, last_match_status FROM crawl_queue WHERE offer_key = ?", [it.offerKey]);
+  const econ = bestEconomics(await economicsFor(it, ex));
+  const prio = priorityOf(it, task._route, econ);
   if (!ex) {
     await run(
-      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'))`,
-      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price]
+      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at, first_enqueued_at, route, priority)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'), datetime('now'), ?, ?)`,
+      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price, task._route, prio]
     );
     return "new";
   }
@@ -100,8 +133,8 @@ async function enqueue(task, it) {
   const due = !ex.next_check_at || Date.parse(String(ex.next_check_at).replace(" ", "T") + "Z") <= Date.now();
   if (ex.status !== "pending" && (priceChanged || due || ex.status === "stale")) {
     await run(
-      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now') WHERE id=?`,
-      [payload, it.price, ex.id]
+      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now'), route=COALESCE(route, ?), priority=?, keepa_tokens=0 WHERE id=?`,
+      [payload, it.price, task._route, prio, ex.id]
     );
     return "requeued";
   }
@@ -159,7 +192,7 @@ export async function fetchTask(task) {
     if (st !== "seen") newItems++;
   }
   // ページ送り：新規が無ければ1ページ目へ戻る（連続で新規ゼロの枝は打ち切り）。API時のみ。
-  const next = access.method === "api" && (res.items || []).length && newItems > 0 && page < MAX_PAGES ? page + 1 : 1;
+  const next = access.method === "api" && !task._lowYield && (res.items || []).length && newItems > 0 && page < MAX_PAGES ? page + 1 : 1;
   await run("UPDATE tasks SET next_page = ?, last_run = datetime('now') WHERE id = ?", [next, task.id]);
   await logFetch(task, { method: access.method, page, outcome: res.outcome, reason: res.reason, httpStatus: res.httpStatus, items: (res.items || []).length, newItems });
   return { outcome: res.outcome, items: (res.items || []).length, newItems, failed: isFailure(res.outcome) };
@@ -282,6 +315,9 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     status_reason_code: gate.category,
     purchasable_qty: null, // 購入可能数量は取得元から取れない（不明）
     run_id: ctx.runId || null,
+    route: ctx.route || null,
+    breakeven_json: d.unknownItems && d.unknownItems.length ? JSON.stringify(breakevenUnknownCosts(d)) : null,
+    package_dims_json: info.packageDims ? JSON.stringify(info.packageDims) : null,
   };
   if (existing) {
     const keys = Object.keys(cols);
@@ -310,6 +346,18 @@ async function saveNotification(task, it, info, verdict, cols) {
   );
 }
 
+async function saveEconomics(info, it, verdict) {
+  const d = verdict.detail || {};
+  const ship = d.costItems && d.costItems.supplierShipping ? d.costItems.supplierShipping.amount || 0 : 0;
+  if (!info.asin || verdict.fees == null || !info.conservativeSalePrice) return;
+  await run(
+    `INSERT INTO asin_economics (asin, jan, match_status, sale_price, costs_ex_buy, observed_at) VALUES (?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(asin) DO UPDATE SET jan = COALESCE(excluded.jan, jan), match_status = excluded.match_status, sale_price = excluded.sale_price,
+       costs_ex_buy = excluded.costs_ex_buy, observed_at = excluded.observed_at`,
+    [info.asin, it.jan || null, info.matchStatus || null, info.conservativeSalePrice, Math.round(Number(verdict.fees) - ship)]
+  );
+}
+
 // キュー1件を処理。戻り値: 理由コード（KPI・画面用）
 export async function processQueueItem(row, ctx = {}) {
   const it = JSON.parse(row.payload_json || "{}");
@@ -322,6 +370,21 @@ export async function processQueueItem(row, ctx = {}) {
   // 状態が理由で「再確認済み利益候補」になり得ない商品は、Keepa（名前検索10トークン）を使う前に外す。
   const cond0 = conditionFlags(it.name);
   if (cond0.length) return { code: "CONDITION_SKIP", error: `照合前に除外: ${cond0.map((c) => c.label).join("・")}` };
+  // Keepaを使う前に、直近12時間の同じ商品（JAN一致 or 同じ店舗オファーの前回ASIN）の採算で
+  //   「未確認費用を0円としても利益基準に届かない価格」なら保留する（行は残し、価格が変われば再照合）。
+  //   他店のより安いオファーは各行ごとに判定するので捨てない。
+  const econ = ctx.skipEconomics ? null : bestEconomics(await economicsFor(it, row));
+  if (econ) {
+    const ship = it.shipping && it.shipping.status === "KNOWN" ? Number(it.shipping.amount) || 0 : 0;
+    if (Number(it.price) + ship > econ.cap) {
+      return {
+        code: "HOLD_PRICE_ABOVE_CAP",
+        asin: econ.asin,
+        matchStatus: econ.match_status,
+        error: `照合前に保留: 仕入${it.price}円${ship ? `+送料${ship}円` : ""} > 上限${econ.cap}円（ASIN ${econ.asin}・販売${econ.sale_price}円・費用${econ.costs_ex_buy}円・${econ.observed_at}時点）`,
+      };
+    }
+  }
   if (it.source === "html") {
     try {
       await enrichIdentifiers(it); // 利用条件確認済みの取得元だけ詳細ページを読む
@@ -349,6 +412,7 @@ export async function processQueueItem(row, ctx = {}) {
   };
   if (!info.conservativeSalePrice) return { code: "NO_SALEPRICE" };
   let verdict = await evaluate(info);
+  if (verdict) await saveEconomics(info, it, verdict);
   let gate = applyGates(it, info, verdict);
   if (gate.category !== GATE_CATEGORY.EXCLUDED) {
     verdict = await evaluate(info, true);
@@ -386,13 +450,13 @@ export async function processQueueItem(row, ctx = {}) {
       gate.reasons = [...(gate.reasons || []).filter(Boolean), `商品が1つに絞れず、候補の一部が利益条件を満たさない（候補: ${tried.map((t) => t.info.asin).join(", ")}）`];
     }
   }
-  if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
+  if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
-  if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY" };
+  if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY", asin: info.asin, matchStatus: info.matchStatus };
   const saved = await saveFinding(task, it, info, verdict, gate, ctx);
   if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT) await saveNotification(task, it, info, verdict);
   if (ctx.onSaved) await ctx.onSaved({ category: gate.category, isNew: saved.isNew, findingId: saved.id });
-  return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew };
+  return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew, asin: info.asin, matchStatus: info.matchStatus };
 }
 
 // キューを古い順に処理する（予算まで）。2026-09-25: 既定3件ずつ並行（CRAWL_CONCURRENCY で調整）。
@@ -400,23 +464,16 @@ export async function processQueueItem(row, ctx = {}) {
 //   30分後に 'pending' へ戻して再開する。
 const CONCURRENCY = Math.max(1, Math.min(6, parseInt(process.env.CRAWL_CONCURRENCY || "3", 10) || 3));
 
-// 取り出す順番（2026-09-25）: JANがある商品はKeepa照合が1トークン、JANがない商品は名前検索で10トークン。
-//   同じKeepa残量でより多く照合するため、枠の約2/3をJANありの古い順、残り（最低1件）をJANなしの古い順に割り当てる
-//   （JANなしが後回しになり続けないように、毎回必ず1件は進める）。
+// 取り出す順番（2026-09-26 改）: 優先度（JAN/型番で特定できる・特価経路・採算まで近い）の高い順。
+//   ただし毎回1件は「優先度に関係なく最も古い商品」を取る探索枠にして、新しい商品群が後回しになり続けないようにする。
 async function claimBatch(n) {
-  const withJan = Math.max(0, n - Math.max(1, Math.round(n / 3)));
-  const janRows = withJan
-    ? await all(
-        "SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(json_extract(payload_json, '$.jan'), '') <> '' ORDER BY enqueued_at ASC, id ASC LIMIT ?",
-        [withJan]
-      )
-    : [];
+  const explore = await all("SELECT * FROM crawl_queue WHERE status = 'pending' ORDER BY enqueued_at ASC, id ASC LIMIT 1");
   const rest = await all(
-    `SELECT * FROM crawl_queue WHERE status = 'pending' ${janRows.length ? `AND id NOT IN (${janRows.map((r) => r.id).join(",")})` : ""}
-     ORDER BY (COALESCE(json_extract(payload_json, '$.jan'), '') <> '') ASC, enqueued_at ASC, id ASC LIMIT ?`,
-    [n - janRows.length]
+    `SELECT * FROM crawl_queue WHERE status = 'pending' ${explore.length ? `AND id <> ${Number(explore[0].id)}` : ""}
+     ORDER BY COALESCE(priority, 0) DESC, enqueued_at ASC, id ASC LIMIT ?`,
+    [Math.max(0, n - explore.length)]
   );
-  const rows = [...janRows, ...rest];
+  const rows = [...rest, ...explore];
   const claimed = [];
   for (const r of rows) {
     const u = await run("UPDATE crawl_queue SET status = 'processing', attempts = attempts + 1, processed_at = datetime('now') WHERE id = ? AND status = 'pending'", [r.id]);
@@ -446,12 +503,13 @@ async function finishItem(row, res) {
   const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
   if (transient && row.attempts + 1 < 3) {
     // 一時的な失敗は後ろへ回して再試行（最大3回）
-    await run("UPDATE crawl_queue SET status = 'pending', enqueued_at = datetime('now'), last_error = ? WHERE id = ?", [res.error || res.code, row.id]);
+    await run("UPDATE crawl_queue SET status = 'pending', enqueued_at = datetime('now'), last_error = ?, keepa_tokens = COALESCE(keepa_tokens, 0) + ? WHERE id = ?", [res.error || res.code, res.keepaTokens || 0, row.id]);
     return;
   }
   await run(
-    `UPDATE crawl_queue SET status = ?, result = ?, last_error = ?, processed_at = datetime('now'), next_check_at = datetime('now', ?) WHERE id = ?`,
-    [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, row.id]
+    `UPDATE crawl_queue SET status = ?, result = ?, last_error = ?, processed_at = datetime('now'), next_check_at = datetime('now', ?),
+       keepa_tokens = COALESCE(keepa_tokens, 0) + ?, last_asin = COALESCE(?, last_asin), last_match_status = COALESCE(?, last_match_status) WHERE id = ?`,
+    [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, res.keepaTokens || 0, res.asin || null, res.matchStatus || null, row.id]
   );
 }
 
@@ -472,11 +530,13 @@ export async function processQueue(budget, ctx = {}) {
     const results = await Promise.all(
       batch.map(async (row) => {
         let res;
+        const scope = { tokens: 0 };
         try {
-          res = await processQueueItem(row, ctx);
+          res = await keepaItemScope.run(scope, () => processQueueItem(row, { ...ctx, route: row.route || null }));
         } catch (e) {
           res = { code: "PROCESS_ERROR", error: String((e && e.message) || e).slice(0, 200) };
         }
+        res.keepaTokens = scope.tokens;
         await finishItem(row, res);
         return res;
       })
@@ -554,6 +614,24 @@ export async function markStaleQueue() {
   return r.changes || 0;
 }
 
+const LOW_YIELD_MIN = Math.max(50, parseInt(process.env.LOW_YIELD_MIN || "200", 10) || 200);
+// 検索語（タスク）ごとの直近7日の歩留まり。useful = 保存した候補（要確認・条件付き・再確認済み）
+export async function taskYields() {
+  const rows = await all(
+    `SELECT task_id, COUNT(*) AS processed, SUM(result LIKE 'SAVED_%') AS useful, SUM(result = 'SAVED_VERIFIED_PROFIT') AS verified,
+            SUM(COALESCE(keepa_tokens, 0)) AS tokens
+     FROM crawl_queue WHERE processed_at IS NOT NULL AND julianday('now') - julianday(processed_at) <= 7 AND result IS NOT NULL
+     GROUP BY task_id`
+  );
+  const out = {};
+  for (const r of rows) {
+    const processed = Number(r.processed || 0);
+    const useful = Number(r.useful || 0);
+    out[r.task_id] = { processed, useful, verified: Number(r.verified || 0), tokens: Number(r.tokens || 0), rate: processed ? useful / processed : null };
+  }
+  return out;
+}
+
 export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
   const expired = await expireStale();
   const staled = await markStaleQueue();
@@ -581,7 +659,21 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     fetchSummary.waiting += b.n;
     fetchSummary.byOutcome[b.access.status] = (fetchSummary.byOutcome[b.access.status] || 0) + b.n;
   }
+  // 歩留まりで取得を調整（2026-09-26）: 直近7日で照合が LOW_YIELD_MIN 件以上あっても保存候補が0件の検索語は、
+  //   24時間に1回・1ページ目だけ取得する（削除はしない。見送った件数と理由は source_fetch_log に1行で残す）。
+  //   歩留まりの高い検索語から先に取得する。
+  const yields = await taskYields();
+  tasks.sort((a, b) => (yields[b.id]?.rate ?? 0.5) - (yields[a.id]?.rate ?? 0.5));
+  const lowYieldSkipped = [];
   for (const t of tasks) {
+    const y = yields[t.id];
+    t._lowYield = !!(y && y.processed >= LOW_YIELD_MIN && y.useful === 0);
+  }
+  for (const t of tasks) {
+    if (t._lowYield && t.last_run && Date.now() - Date.parse(String(t.last_run).replace(" ", "T") + "Z") < 24 * 3600 * 1000) {
+      lowYieldSkipped.push(t.id);
+      continue;
+    }
     if (backpressure) {
       fetchSummary.skippedForBackpressure = tasks.length;
       break;
@@ -598,6 +690,13 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     else fetchSummary.failed++;
     fetchSummary.newItems += r.newItems || 0;
     if (onProgress) await onProgress({ phase: "fetch", done: fetchSummary.fetched, total: tasks.length, fetchSummary });
+  }
+  if (lowYieldSkipped.length) {
+    fetchSummary.lowYieldSkipped = lowYieldSkipped.length;
+    await run(
+      "INSERT INTO source_fetch_log (task_id, supplier_id, method, outcome, reason, items, new_items, task_count) VALUES (NULL, NULL, 'none', 'LOW_YIELD_SKIP', ?, 0, 0, ?)",
+      [`直近7日で照合${LOW_YIELD_MIN}件以上・保存候補0件の検索語は24時間に1回だけ取得（タスク ${lowYieldSkipped.slice(0, 60).join(",")}${lowYieldSkipped.length > 60 ? "…" : ""}）`, lowYieldSkipped.length]
+    );
   }
   const proc = await processQueue(budget, {
     runId,

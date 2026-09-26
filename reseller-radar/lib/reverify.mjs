@@ -78,7 +78,7 @@ export async function reverifyFinding(findingId, { by = "ui" } = {}) {
   if (f.jan) await run("DELETE FROM keepa_cache WHERE cache_key = ?", [`jan:${f.jan}`]);
   await run("DELETE FROM keepa_cache WHERE cache_key LIKE 'namelist:%' AND result_json LIKE ?", [`%${f.asin}%`]);
   await run("UPDATE crawl_queue SET payload_json = ?, price = ? WHERE id = ?", [JSON.stringify(fresh), fresh.price, q.id]);
-  const res = await processQueueItem({ ...q, payload_json: JSON.stringify(fresh) }, { runId: null });
+  const res = await processQueueItem({ ...q, payload_json: JSON.stringify(fresh) }, { runId: null, skipEconomics: true, route: q.route || null });
   const after = await get("SELECT id, display_category, buy_price, amazon_price, profit FROM findings WHERE offer_key = ?", [f.offer_key]);
   if (!res.code.startsWith("SAVED_")) {
     const code = res.code === "NO_MATCH" ? "MISMATCH" : res.code === "EXCLUDED" ? "MARGIN_FAIL" : res.code;

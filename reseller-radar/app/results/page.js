@@ -84,8 +84,12 @@ function Detail({ id, onReverified }) {
   if (data.error) return <div style={{ color: "#b42318" }}>{data.error}</div>;
   const f = data.finding;
   let costs = null;
+  let be = null;
+  let dims = null;
   try {
     costs = f.cost_status_json ? JSON.parse(f.cost_status_json) : null;
+    be = f.breakeven_json ? JSON.parse(f.breakeven_json) : null;
+    dims = f.package_dims_json ? JSON.parse(f.package_dims_json) : null;
   } catch {}
   return (
     <div className="detail-box" style={{ borderTop: "1px solid #e4e7ec", marginTop: 8, paddingTop: 8, fontSize: 13 }}>
@@ -128,6 +132,35 @@ function Detail({ id, onReverified }) {
               )}
             </tbody>
           </table>
+        </>
+      )}
+      {be && (
+        <>
+          <div style={{ fontWeight: 600, marginTop: 8 }}>未確認の費用の損益分岐</div>
+          <div style={{ fontSize: 12, color: "#55617a" }}>
+            未確認の費用（{be.unknownItems.map((k) => COST_LABEL[k] || k).join("・")}）は0円や一律の割合で埋めていません。
+            その<b>合計</b>が次の金額までなら利益基準を満たします（実額が分かるまで「条件付き候補」のままです）。
+          </div>
+          <div style={{ fontSize: 15, margin: "4px 0" }}>
+            {be.passesAtZero ? (
+              <>合計 <b>{yen(be.maxUnknownTotal)}</b> まで（いちばん厳しい条件: {be.bindingRule}）</>
+            ) : (
+              <span style={{ color: "#b42318" }}>未確認の費用が0円でも基準に届きません（{be.bindingRule}）</span>
+            )}
+          </div>
+          <table className="kv" style={{ borderCollapse: "collapse" }}>
+            <tbody>
+              {be.limits.map((l) => (
+                <tr key={l.key}><th>{l.label}</th><td>{l.max >= 0 ? `${yen(l.max)} まで` : "満たせない"}</td></tr>
+              ))}
+              <tr><th>梱包サイズ・重量</th><td>
+                {dims
+                  ? `${dims.sumCm != null ? `3辺合計 約${dims.sumCm}cm（${dims.lengthMm}×${dims.widthMm}×${dims.heightMm}mm）` : "寸法不明"} / ${dims.weightG != null ? `${(dims.weightG / 1000).toFixed(2)}kg` : "重量不明"}（Amazon登録値）`
+                  : "取得できず"}
+              </td></tr>
+            </tbody>
+          </table>
+          <div style={{ fontSize: 12, color: "#55617a" }}>※ROIは安全側（未確認の費用をすべて仕入れに投じた現金に含める）で計算。</div>
         </>
       )}
       <div style={{ fontWeight: 600, marginTop: 8 }}>同じ商品の店舗オファー（{data.offers.length}件）</div>

@@ -1,6 +1,7 @@
 import { createClient } from "@libsql/client";
 import path from "path";
 import fs from "fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { runMigrations } from "./migrations.mjs";
 
 // 本番（Vercel）は Turso のクラウドDBに接続する。
@@ -721,22 +722,41 @@ const KEEPA_CACHE_TTL_HOURS = 6;
 
 // Keepa の実消費（応答の tokensConsumed）とキャッシュ命中をプロセス内で数え、
 // flushKeepaUsage() で日別表 keepa_usage_daily へ足し込む（2026-09-25〜・推定ではなく実測）。
-export const keepaCounters = { calls: 0, tokens: 0, hits: 0, misses: 0 };
+export const keepaCounters = { calls: 0, tokens: 0, hits: 0, misses: 0, waitMinutes: 0, tokensLeftLast: null, tokensLeftMin: null };
+// 1件ごとのKeepa消費を数えるための入れ物（2026-09-26）。processQueue が1件ずつ keepaItemScope.run({tokens:0}) で包む。
+export const keepaItemScope = new AsyncLocalStorage();
 export function recordKeepaCall(tokensConsumed) {
   keepaCounters.calls++;
   const t = Number(tokensConsumed);
-  if (Number.isFinite(t) && t > 0) keepaCounters.tokens += t;
+  if (Number.isFinite(t) && t > 0) {
+    keepaCounters.tokens += t;
+    const item = keepaItemScope.getStore();
+    if (item) item.tokens += t;
+  }
+}
+// Keepa残量（/token で実測）と補充待ちの時間を記録する
+export function recordKeepaTokensLeft(left, waitedMinutes = 0) {
+  if (typeof left === "number") {
+    keepaCounters.tokensLeftLast = left;
+    keepaCounters.tokensLeftMin = keepaCounters.tokensLeftMin == null ? left : Math.min(keepaCounters.tokensLeftMin, left);
+  }
+  if (waitedMinutes > 0) keepaCounters.waitMinutes += waitedMinutes;
 }
 export async function flushKeepaUsage() {
   const c = { ...keepaCounters };
-  if (!c.calls && !c.hits && !c.misses) return c;
-  keepaCounters.calls = keepaCounters.tokens = keepaCounters.hits = keepaCounters.misses = 0;
+  if (!c.calls && !c.hits && !c.misses && c.tokensLeftLast == null && !c.waitMinutes) return c;
+  keepaCounters.calls = keepaCounters.tokens = keepaCounters.hits = keepaCounters.misses = keepaCounters.waitMinutes = 0;
+  keepaCounters.tokensLeftLast = keepaCounters.tokensLeftMin = null;
   await run(
-    `INSERT INTO keepa_usage_daily (day, calls, tokens_consumed, cache_hits, cache_misses, updated_at)
-     VALUES (date('now','+9 hours'), ?, ?, ?, ?, datetime('now'))
+    `INSERT INTO keepa_usage_daily (day, calls, tokens_consumed, cache_hits, cache_misses, tokens_left_last, tokens_left_min, wait_minutes, updated_at)
+     VALUES (date('now','+9 hours'), ?, ?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT(day) DO UPDATE SET calls = calls + excluded.calls, tokens_consumed = tokens_consumed + excluded.tokens_consumed,
-       cache_hits = cache_hits + excluded.cache_hits, cache_misses = cache_misses + excluded.cache_misses, updated_at = excluded.updated_at`,
-    [c.calls, c.tokens, c.hits, c.misses]
+       cache_hits = cache_hits + excluded.cache_hits, cache_misses = cache_misses + excluded.cache_misses,
+       tokens_left_last = COALESCE(excluded.tokens_left_last, tokens_left_last),
+       tokens_left_min = CASE WHEN excluded.tokens_left_min IS NULL THEN tokens_left_min WHEN tokens_left_min IS NULL THEN excluded.tokens_left_min ELSE MIN(tokens_left_min, excluded.tokens_left_min) END,
+       wait_minutes = COALESCE(wait_minutes, 0) + COALESCE(excluded.wait_minutes, 0),
+       updated_at = excluded.updated_at`,
+    [c.calls, c.tokens, c.hits, c.misses, c.tokensLeftLast, c.tokensLeftMin, c.waitMinutes]
   );
   return c;
 }
