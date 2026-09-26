@@ -636,6 +636,14 @@ export async function markStaleQueue() {
 }
 
 const LOW_YIELD_MIN = Math.max(50, parseInt(process.env.LOW_YIELD_MIN || "200", 10) || 200);
+const LOW_YIELD_ROUTE_MIN = Math.max(200, parseInt(process.env.LOW_YIELD_ROUTE_MIN || "500", 10) || 500);
+export async function routeYields() {
+  const rows = await all(
+    `SELECT COALESCE(route,'UNKNOWN') AS route, COUNT(*) AS processed, SUM(result LIKE 'SAVED_%') AS useful
+     FROM crawl_queue WHERE processed_at IS NOT NULL AND julianday('now') - julianday(processed_at) <= 7 AND result IS NOT NULL GROUP BY 1`
+  );
+  return Object.fromEntries(rows.map((r) => [r.route, { processed: Number(r.processed || 0), useful: Number(r.useful || 0) }]));
+}
 // 検索語（タスク）ごとの直近7日の歩留まり。useful = 保存した候補（要確認・条件付き・再確認済み）
 export async function taskYields() {
   const rows = await all(
@@ -683,12 +691,17 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
   // 歩留まりで取得を調整（2026-09-26）: 直近7日で照合が LOW_YIELD_MIN 件以上あっても保存候補が0件の検索語は、
   //   24時間に1回・1ページ目だけ取得する（削除はしない。見送った件数と理由は source_fetch_log に1行で残す）。
   //   歩留まりの高い検索語から先に取得する。
+  //   経路（SALE/OUTLET/NORMAL）全体で LOW_YIELD_ROUTE_MIN 件以上照合して保存候補0件なら、その経路の検索語も同じ扱い
+  //   （2026-09-26 実測: アウトレット経路は997件照合で0件・63%が状態理由で照合前除外）。
   const yields = await taskYields();
+  const routeY = await routeYields();
   tasks.sort((a, b) => (yields[b.id]?.rate ?? 0.5) - (yields[a.id]?.rate ?? 0.5));
   const lowYieldSkipped = [];
   for (const t of tasks) {
     const y = yields[t.id];
-    t._lowYield = !!(y && y.processed >= LOW_YIELD_MIN && y.useful === 0);
+    t._route = t._route || routeOf(`${keywordFromTaskUrl(t.url, t.name) || ""} ${t.name || ""}`);
+    const ry = routeY[t._route];
+    t._lowYield = !!((y && y.processed >= LOW_YIELD_MIN && y.useful === 0) || (ry && ry.processed >= LOW_YIELD_ROUTE_MIN && ry.useful === 0));
   }
   for (const t of tasks) {
     if (t._lowYield && t.last_run && Date.now() - Date.parse(String(t.last_run).replace(" ", "T") + "Z") < 24 * 3600 * 1000) {
@@ -716,7 +729,7 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     fetchSummary.lowYieldSkipped = lowYieldSkipped.length;
     await run(
       "INSERT INTO source_fetch_log (task_id, supplier_id, method, outcome, reason, items, new_items, task_count) VALUES (NULL, NULL, 'none', 'LOW_YIELD_SKIP', ?, 0, 0, ?)",
-      [`直近7日で照合${LOW_YIELD_MIN}件以上・保存候補0件の検索語は24時間に1回だけ取得（タスク ${lowYieldSkipped.slice(0, 60).join(",")}${lowYieldSkipped.length > 60 ? "…" : ""}）`, lowYieldSkipped.length]
+      [`直近7日で照合${LOW_YIELD_MIN}件以上（経路全体なら${LOW_YIELD_ROUTE_MIN}件以上）・保存候補0件の検索語は24時間に1回だけ取得（タスク ${lowYieldSkipped.slice(0, 60).join(",")}${lowYieldSkipped.length > 60 ? "…" : ""}）`, lowYieldSkipped.length]
     );
   }
   const proc = await processQueue(budget, {
