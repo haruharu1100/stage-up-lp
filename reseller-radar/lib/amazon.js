@@ -433,7 +433,7 @@ export async function searchByName(name) {
 }
 
 // Amazon側の入数（セット数）。numberOfItems → packageQuantity → タイトルの「N個セット」の順。
-function amazonPackCount(c) {
+export function amazonPackCount(c) {
   if (c.numberOfItems && c.numberOfItems > 1) return c.numberOfItems;
   if (c.packageQuantity && c.packageQuantity > 1) return c.packageQuantity;
   const t = extractPackCount(c.title || "");
@@ -454,7 +454,11 @@ export function selectBestCandidate(item, list) {
   const evaluated = [];
   for (const c of list || []) {
     if (!c || !c.title) continue;
-    const janHit = item.jan && [...(c.eanList || []), ...(c.upcList || [])].some((x) => String(x).replace(/^0+/, "") === String(item.jan).replace(/^0+/, ""));
+    const codes = [...(c.eanList || []), ...(c.upcList || [])];
+    const janHit = item.jan && codes.some((x) => String(x).replace(/^0+/, "") === String(item.jan).replace(/^0+/, ""));
+    // ★2026-09-26: 仕入れ側にJANがあり、候補側にもJAN/UPCが登録されているのに含まれない＝別商品。
+    //   （実例: モバイルバッテリーのJANで充電スタンド、ファンジャケットのJANでファンベスト、テーブルのJANで丸のこを掴んでいた）
+    if (item.jan && codes.length && !janHit) continue;
     const cls = classifyMatch({
       supplierName: item.name,
       supplierJan: item.jan || null,

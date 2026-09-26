@@ -643,6 +643,14 @@ export function classifyMatch(input) {
 
   // 2–3. 型番一致（信頼度・数量で MODEL_VERIFIED / MODEL_UNVERIFIED を分ける）
   const mr = classifyModelRelation(supCands, amzCands);
+  // ★2026-09-26: 両側に型番らしいコード（6文字以上・low以外）があるのに1つも一致しない＝別モデル。
+  //   （実例: 東芝 DVF-G14RDAC3 ↔ DVF-T14CL。接頭辞の共通が3文字以下だと従来の近縁判定で拾えなかった）
+  if (mr.relation === "unknown") {
+    const strong = (c) => c.confidence !== "low" && c.value.length >= 6;
+    if (supCands.some(strong) && amzCands.some(strong)) {
+      return mk("CONFLICT", "conflict", 0, ["model"], "HARD CONFLICT: 型番が一致しない（両側に型番あり）");
+    }
+  }
   if (mr.relation === "exact") {
     if (variantTrap) {
       return mk("VARIANT_PRICE_UNVERIFIED", "model", 55, [],

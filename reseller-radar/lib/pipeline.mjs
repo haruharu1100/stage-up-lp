@@ -17,7 +17,8 @@ import { breakevenUnknownCosts } from "./breakeven.mjs";
 import { resolveAccess, SOURCE_POLICY } from "./source-policy.mjs";
 import { searchRakuten, searchYahoo, keywordFromTaskUrl } from "./sources/official-api.mjs";
 import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./crawler.js";
-import { lookupProduct, judge, fetchImageByAsin } from "./amazon.js";
+import { lookupProduct, judge, fetchImageByAsin, amazonPackCount } from "./amazon.js";
+import { extractPackCount } from "./match.mjs";
 import { getConfirmedFees } from "./spapi-fees.mjs";
 import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
 import { classifyRestrictedFood } from "./category-filter.mjs";
@@ -398,21 +399,34 @@ export async function processQueueItem(row, ctx = {}) {
     return { code: msg.includes("429") ? "KEEPA_RATE_LIMIT" : msg.includes("APIキー") ? "KEEPA_KEY_MISSING" : "LOOKUP_ERROR", error: msg.slice(0, 200) };
   }
   if (!info) return { code: "NO_MATCH" };
+  // ★2026-09-26: 入数が違う（仕入れ1個 ↔ Amazon 10個入り 等）ときは、Amazonの1出品分を揃える個数ぶんの
+  //   仕入れ値で計算する（従来は1個の値段で10個入りの売価と比べ、利益を大きく見せていた）。割り切れなければ除外。
+  const packMultiplier = (cand) => {
+    const amz = amazonPackCount(cand);
+    if (!amz) return 1;
+    const sup = extractPackCount(it.name || "") || 1;
+    if (amz === sup) return 1;
+    return amz % sup === 0 ? amz / sup : null;
+  };
   // 手数料: まずKeepa推定で判定し、利益条件を満たしそうなものだけSP-API（約1秒/回）で公式見積を取る。
   const evaluate = async (cand, useSpapi = false) => {
     const sp = cand.conservativeSalePrice;
     if (!sp) return null;
+    const mult = packMultiplier(cand);
+    if (mult == null) return null;
     const cf = useSpapi ? await getConfirmedFees(cand.asin, sp, task.ship_method || "FBA") : null;
-    const v = await judge(task, it.price, sp, cand.rankDrops30, { referralRate: cand.keepaReferralRate, fbaFee: cand.keepaFbaFee }, cf, {
+    const v = await judge(task, it.price * mult, sp, cand.rankDrops30, { referralRate: cand.keepaReferralRate, fbaFee: cand.keepaFbaFee }, cf, {
       fullCosts: true,
       supplierShipping: it.shipping,
     });
     v.feeSource = cf && cf.confirmed ? "Amazon SP-API 手数料見積" : cand.keepaReferralRate != null ? "Keepa推定" : "設定の予備値";
+    v.packMultiplier = mult;
     return v;
   };
   if (!info.conservativeSalePrice) return { code: "NO_SALEPRICE" };
+  if (packMultiplier(info) == null) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, error: `入数が一致せず、何個仕入れればAmazonの1出品分になるか決められない（Amazon ${amazonPackCount(info)}・仕入れ名の数量 ${extractPackCount(it.name || "") || 1}）` };
   let verdict = await evaluate(info);
-  if (verdict) await saveEconomics(info, it, verdict);
+  if (verdict && verdict.packMultiplier === 1) await saveEconomics(info, it, verdict);
   let gate = applyGates(it, info, verdict);
   if (gate.category !== GATE_CATEGORY.EXCLUDED) {
     verdict = await evaluate(info, true);
@@ -448,6 +462,13 @@ export async function processQueueItem(row, ctx = {}) {
       gate.category = GATE_CATEGORY.EXCLUDED;
       gate.isDeal = 0;
       gate.reasons = [...(gate.reasons || []).filter(Boolean), `商品が1つに絞れず、候補の一部が利益条件を満たさない（候補: ${tried.map((t) => t.info.asin).join(", ")}）`];
+    }
+  }
+  if (verdict && verdict.packMultiplier > 1) {
+    gate.reasons = [...(gate.reasons || []), `Amazonは${verdict.packMultiplier}個分の出品のため、仕入れ値を${verdict.packMultiplier}個分（${it.price * verdict.packMultiplier}円）で計算`];
+    if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) {
+      gate.category = GATE_CATEGORY.MANUAL_REVIEW; // まとめ仕入れ・セット組みの可否は人が確認する
+      gate.isDeal = 0;
     }
   }
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };

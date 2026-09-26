@@ -104,3 +104,40 @@ test("Keepa前の保留: 同じJANの直近採算で上限を超える価格は�
   const old = await processQueueItem(mk(17000));
   assert.notEqual(old.code, "HOLD_PRICE_ABOVE_CAP");
 });
+
+test("商品一致: 実際に誤って残った例（2026-09-26 再確認）を別商品として扱う", async () => {
+  const { classifyMatch } = await import("../lib/match.mjs");
+  const { selectBestCandidate } = await import("../lib/amazon.js");
+  // 型番が両側にあり一致しない
+  const toshiba = classifyMatch({ supplierName: "【在庫処分】東芝 低騒音ダクト用換気扇 居間・事務所・店舗用 強弱付 DVF-G14RDAC3 【KK9N0D18P】", amazonTitle: "東芝 TOSHIBA ダクト用換気扇 【DVF-T14CL】" });
+  assert.equal(toshiba.status, "CONFLICT");
+  const makita = classifyMatch({ supplierName: "マキタ ファンジャケット FJ213DZN M　ネイビー　 空調服", amazonTitle: "[マキタ] 充電式ファンベスト(伸縮性生地) ネイビー FV213DZN (M)" });
+  assert.equal(makita.status, "CONFLICT");
+  // 同じ型番なら従来どおり一致
+  const same = classifyMatch({ supplierName: "BJW3503 パナソニック ブレーカーＢＪＷ−５０　３Ｐ５０Ａ３０ｍＡ", amazonTitle: "パナソニック(Panasonic) 漏電ブレーカ BJW-50型 3P3E OC付 50A 30mA BJW3503" });
+  assert.notEqual(same.status, "CONFLICT");
+  // 仕入れJANが候補側のJAN一覧に無い＝別商品（候補から外す）
+  const sel = selectBestCandidate(
+    { name: "[在庫処分] アンカー Anker MagGo Power Bank (6600mAh) ホワイト モバイルバッテリー", jan: "4571411213823" },
+    [{ asin: "B0CM61GJFN", title: "Anker MagGo Wireless Charging Station (Foldable 3-in-1) ホワイト", eanList: ["0194644140000"] }]
+  );
+  assert.equal(sel.chosen, null);
+  // 候補側にJAN登録が無いときは従来どおり名前で評価（除外しない）
+  const sel2 = selectBestCandidate(
+    { name: "Anker MagGo Power Bank 6600mAh ホワイト モバイルバッテリー", jan: "4571411213823" },
+    [{ asin: "B0X", title: "Anker MagGo Power Bank (6600mAh) ホワイト モバイルバッテリー", eanList: [] }]
+  );
+  assert.ok(sel2.chosen);
+});
+
+test("入数違い: Amazon 10個入り ↔ 仕入れ1個は10個分の仕入れ値で計算する", async () => {
+  const { amazonPackCount } = await import("../lib/amazon.js");
+  const { extractPackCount } = await import("../lib/match.mjs");
+  assert.equal(amazonPackCount({ title: "コクヨ 原稿用紙Ｂ５縦書き２０×１０罫色緑５０枚入×１０" , numberOfItems: 10 }), 10);
+  // 仕入れ名の「50枚入り」は中身の枚数で、10個入りと割り切れない → 照合側で除外（何個買えばよいか決められない）
+  const sup = extractPackCount("【在庫処分】コクヨ 原稿用紙B5縦書き20×10罫色緑50枚入り ケー30N 爆買") || 1;
+  assert.notEqual(10 % sup, 0);
+  // 182円×10個=1820円で計算すると利益基準に届かない
+  const p = calculateProfit({ salePrice: 2926, buyPrice: 182 * 10, referralFee: 451, fbaFee: 425, supplierShipping: 0 });
+  assert.ok(p.grossProfit < 1500);
+});
