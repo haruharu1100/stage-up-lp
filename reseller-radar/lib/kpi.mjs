@@ -88,6 +88,7 @@ export async function computeKpiForDay(day = todayJst()) {
   );
 
   const route_metrics = await computeRouteMetrics(day);
+  const alloc_metrics = await computeAllocMetrics(`date(processed_at, '+9 hours') = '${day}'`, `date(f.first_found_at, '+9 hours') = '${day}'`);
   const report = await dailyReport(day, { primary_kpi, keepa_tokens, queue_pending });
 
   const rec = {
@@ -96,7 +97,7 @@ export async function computeKpiForDay(day = todayJst()) {
     conditional_breakdown: JSON.stringify(breakdown), expected_profit_sum, purchasable_qty_known,
     keepa_tokens, keepa_cache_hit_rate, expired_price, expired_mismatch, expired_cost, expired_other,
     first_result_sec, primary_kpi, detail_json: JSON.stringify({ fetchOutcomes: fo, expiredByCode: exMap }),
-    route_metrics_json: JSON.stringify(route_metrics), report_json: JSON.stringify(report),
+    route_metrics_json: JSON.stringify(route_metrics), report_json: JSON.stringify(report), alloc_metrics_json: JSON.stringify(alloc_metrics),
   };
   const keys = Object.keys(rec);
   await run(
@@ -205,4 +206,30 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
     newConditional: Number(savedCond?.c || 0),
     newManualReview: Number(savedManual?.c || 0),
   };
+}
+
+// 配分クラス（SALE_OK/APPLY/EXPLORE/OK_NORMAL/BLOCKED）ごとの 処理件数・Keepa消費・主指標の商品・条件付き・要確認（2026-09-27〜）
+//   qWhere / fWhere は期間の条件（日次 or 配分開始からの累計）
+export async function computeAllocMetrics(qWhere, fWhere) {
+  const q = await all(
+    `SELECT COALESCE(alloc_class,'(旧・未分類)') AS cls, COUNT(*) AS processed, SUM(COALESCE(keepa_tokens,0)) AS tokens,
+            SUM(result LIKE 'HOLD%') AS held, SUM(result='EXCLUDED') AS excluded, SUM(result='NO_MATCH') AS nomatch, SUM(result='CONDITION_SKIP') AS cskip
+     FROM crawl_queue WHERE status IN ('done','failed') AND result IS NOT NULL AND ${qWhere} GROUP BY 1`
+  );
+  const f = await all(
+    `SELECT COALESCE(f.alloc_class,'(旧・未分類)') AS cls,
+            COUNT(DISTINCT CASE WHEN f.display_category='VERIFIED_PROFIT' AND f.listing_status='ALLOWED' AND COALESCE(f.unknown_costs,'')='' THEN f.asin END) AS primary_items,
+            COUNT(DISTINCT CASE WHEN f.display_category='CONDITIONAL' THEN f.asin END) AS conditional,
+            COUNT(DISTINCT CASE WHEN f.display_category='MANUAL_REVIEW' THEN f.asin END) AS manual
+     FROM findings f WHERE f.expired_at IS NULL AND ${fWhere} GROUP BY 1`
+  );
+  const out = {};
+  for (const r of q) out[r.cls] = { cls: r.cls, processed: Number(r.processed), tokens: Number(r.tokens || 0), held: Number(r.held || 0), excluded: Number(r.excluded || 0), nomatch: Number(r.nomatch || 0), conditionSkip: Number(r.cskip || 0), primary: 0, conditional: 0, manual: 0 };
+  for (const r of f) Object.assign((out[r.cls] ||= { cls: r.cls, processed: 0, tokens: 0 }), { primary: Number(r.primary_items), conditional: Number(r.conditional), manual: Number(r.manual) });
+  const total = Object.values(out).reduce((a, m) => a + m.processed, 0);
+  for (const m of Object.values(out)) {
+    m.share = total ? Math.round((m.processed / total) * 1000) / 10 : null;
+    m.primaryPer100Tokens = m.tokens ? Math.round((m.primary / m.tokens) * 10000) / 100 : null;
+  }
+  return Object.values(out);
 }

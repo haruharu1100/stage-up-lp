@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const MIGRATIONS = [
   {
@@ -212,6 +212,44 @@ export const MIGRATIONS = [
       ["findings", "listing_reasons", "TEXT"],
       ["findings", "listing_checked_at", "TEXT"],
     ],
+  },
+  {
+    version: 7,
+    name: "2026-09-27 ブランド別の出品可否・配分クラス（60/20/20）",
+    sql: [
+      `CREATE TABLE IF NOT EXISTS asin_listing (
+        asin TEXT PRIMARY KEY,
+        brand TEXT,
+        brand_key TEXT,
+        status TEXT,                      -- ALLOWED / APPROVAL_REQUIRED / RESTRICTED / UNKNOWN
+        reasons TEXT,
+        checked_at TEXT DEFAULT (datetime('now'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_asin_listing_brand ON asin_listing(brand_key)`,
+      `CREATE TABLE IF NOT EXISTS brand_listing (
+        brand_key TEXT PRIMARY KEY,
+        brand_label TEXT,
+        aliases_json TEXT,
+        allowed INTEGER DEFAULT 0,
+        approval INTEGER DEFAULT 0,
+        restricted INTEGER DEFAULT 0,
+        unknown INTEGER DEFAULT 0,
+        status TEXT,
+        updated_at TEXT DEFAULT (datetime('now'))
+      )`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('alloc_started_at', datetime('now'))`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('alloc_shares', '60,20,20')`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('daily_inflow_cap', '2500')`,
+    ],
+    columns: [
+      ["crawl_queue", "alloc_class", "TEXT"],
+      ["crawl_queue", "brand_key", "TEXT"],
+      ["findings", "alloc_class", "TEXT"],
+      ["findings", "brand", "TEXT"],
+      ["asin_economics", "brand", "TEXT"],
+      ["kpi_daily", "alloc_metrics_json", "TEXT"],
+    ],
+    postSql: [`CREATE INDEX IF NOT EXISTS ix_crawl_queue_alloc ON crawl_queue(status, alloc_class, priority)`],
   },
 ];
 

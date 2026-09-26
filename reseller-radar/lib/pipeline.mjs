@@ -20,7 +20,8 @@ import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./cr
 import { lookupProduct, judge, fetchImageByAsin, amazonPackCount } from "./amazon.js";
 import { extractPackCount } from "./match.mjs";
 import { getConfirmedFees } from "./spapi-fees.mjs";
-import { getListingRestriction } from "./spapi-restrictions.mjs";
+import { listingFor, classifyQueueItem, reclassifyPending } from "./listing-cache.mjs";
+import { slotPattern, FALLBACK, DEFAULT_SHARES } from "./brand.mjs";
 import { classifyDeal, GATE_CATEGORY } from "./gate.mjs";
 import { classifyRestrictedFood } from "./category-filter.mjs";
 import { conditionFlags } from "./condition.mjs";
@@ -123,11 +124,13 @@ async function enqueue(task, it) {
   const ex = await get("SELECT id, status, price, next_check_at, last_asin, last_match_status FROM crawl_queue WHERE offer_key = ?", [it.offerKey]);
   const econ = bestEconomics(await economicsFor(it, ex));
   const prio = priorityOf(it, task._route, econ);
+  // Keepaを使う前の配分クラス（ブランドの出品可否 × 経路）
+  const cls = await classifyQueueItem(it.name, task._route);
   if (!ex) {
     await run(
-      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at, first_enqueued_at, route, priority)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'), datetime('now'), ?, ?)`,
-      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price, task._route, prio]
+      `INSERT INTO crawl_queue (offer_key, task_id, supplier_id, supplier_name, source, payload_json, price, status, enqueued_at, last_seen_at, first_enqueued_at, route, priority, alloc_class, brand_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'), datetime('now'), ?, ?, ?, ?)`,
+      [it.offerKey, task.id, task.supplier_id, task.supplier_name, it.source, payload, it.price, task._route, prio, cls.allocClass, cls.brandKey]
     );
     return "new";
   }
@@ -135,8 +138,8 @@ async function enqueue(task, it) {
   const due = !ex.next_check_at || Date.parse(String(ex.next_check_at).replace(" ", "T") + "Z") <= Date.now();
   if (ex.status !== "pending" && (priceChanged || due || ex.status === "stale")) {
     await run(
-      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now'), route=COALESCE(route, ?), priority=?, keepa_tokens=0 WHERE id=?`,
-      [payload, it.price, task._route, prio, ex.id]
+      `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now'), route=COALESCE(route, ?), priority=?, keepa_tokens=0, alloc_class=?, brand_key=? WHERE id=?`,
+      [payload, it.price, task._route, prio, cls.allocClass, cls.brandKey, ex.id]
     );
     return "requeued";
   }
@@ -318,6 +321,8 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     purchasable_qty: null, // 購入可能数量は取得元から取れない（不明）
     run_id: ctx.runId || null,
     route: ctx.route || null,
+    alloc_class: ctx.allocClass || null,
+    brand: info.brand || null,
     listing_status: ctx.listing ? ctx.listing.status : null,
     listing_reasons: ctx.listing && ctx.listing.reasons.length ? ctx.listing.reasons.join(" / ") : null,
     listing_checked_at: ctx.listing ? new Date().toISOString() : null,
@@ -356,10 +361,10 @@ async function saveEconomics(info, it, verdict) {
   const ship = d.costItems && d.costItems.supplierShipping ? d.costItems.supplierShipping.amount || 0 : 0;
   if (!info.asin || verdict.fees == null || !info.conservativeSalePrice) return;
   await run(
-    `INSERT INTO asin_economics (asin, jan, match_status, sale_price, costs_ex_buy, observed_at) VALUES (?, ?, ?, ?, ?, datetime('now'))
+    `INSERT INTO asin_economics (asin, jan, match_status, sale_price, costs_ex_buy, brand, observed_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT(asin) DO UPDATE SET jan = COALESCE(excluded.jan, jan), match_status = excluded.match_status, sale_price = excluded.sale_price,
-       costs_ex_buy = excluded.costs_ex_buy, observed_at = excluded.observed_at`,
-    [info.asin, it.jan || null, info.matchStatus || null, info.conservativeSalePrice, Math.round(Number(verdict.fees) - ship)]
+       costs_ex_buy = excluded.costs_ex_buy, brand = COALESCE(excluded.brand, brand), observed_at = excluded.observed_at`,
+    [info.asin, it.jan || null, info.matchStatus || null, info.conservativeSalePrice, Math.round(Number(verdict.fees) - ship), info.brand || null]
   );
 }
 
@@ -477,12 +482,14 @@ export async function processQueueItem(row, ctx = {}) {
       gate.isDeal = 0;
     }
   }
+  // 出品可否（2026-09-27〜 照合できた商品はすべて確認し、ブランド単位で学習する。ASINごとに7日キャッシュ）
+  const taskBrand = String(keywordFromTaskUrl(task.url, task.name) || "").split(/\s+/)[0] || null;
+  const listing = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: !!ctx.skipEconomics });
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
   if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY", asin: info.asin, matchStatus: info.matchStatus };
   // 出品できるか（2026-09-26）: 再確認済み利益候補は「出品可能」が確認できたものだけ。
   //   許可が必要・制限あり → 要確認へ / 確認できない → 条件付き止まり（出品できる扱いにしない）
-  const listing = await getListingRestriction(info.asin);
   if (listing.status === "APPROVAL_REQUIRED" || listing.status === "RESTRICTED") {
     if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) {
       gate.category = GATE_CATEGORY.MANUAL_REVIEW;
@@ -505,27 +512,41 @@ export async function processQueueItem(row, ctx = {}) {
 //   30分後に 'pending' へ戻して再開する。
 const CONCURRENCY = Math.max(1, Math.min(6, parseInt(process.env.CRAWL_CONCURRENCY || "3", 10) || 3));
 
-// 取り出す順番（2026-09-26 再改）: 優先度（JAN/型番・特価・採算まで近い）の高い順、同じ優先度なら価格の期限が近い順。
-//   5回に1回は「探索枠」として、直近7日で照合数が最も少ない検索語（アウトレット以外）の商品を1件取る。
-//   （旧: 毎回1件を最古の商品に充てていたが、最古はアウトレット等の低優先度に偏り、処理枠の約3割を使っていた）
+// 取り出す順番（2026-09-27〜 本人指定の初期配分）: 10枠のうち
+//   6枠 = 出品可能ブランドの特価（SALE_OK） / 2枠 = 出品許可が必要なブランド（APPLY・申請候補表用） / 2枠 = ブランド未確認の新規探索（EXPLORE）
+//   各枠の中は 優先度（JAN/型番・採算まで近い）→ 価格の期限が近い順。枠が空なら FALLBACK の順に代わりを取る。
+//   配分は settings.alloc_shares（例 "60,20,20"）で変えられる。7日ごとに経路別の成果とKeepa消費で見直す。
 let _claimCount = 0;
-async function claimBatch(n) {
-  _claimCount++;
-  let explore = [];
-  if (_claimCount % 5 === 0) {
-    explore = await all(
-      `SELECT q.* FROM crawl_queue q
-       LEFT JOIN (SELECT task_id, COUNT(*) AS c FROM crawl_queue WHERE processed_at > datetime('now','-7 days') AND status IN ('done','failed') GROUP BY task_id) t ON t.task_id = q.task_id
-       WHERE q.status = 'pending' AND COALESCE(q.route,'') <> 'OUTLET'
-       ORDER BY COALESCE(t.c, 0) ASC, q.last_seen_at DESC LIMIT 1`
+let _pattern = null;
+async function allocPattern() {
+  if (_pattern && _pattern.at > Date.now() - 10 * 60 * 1000) return _pattern.list;
+  const v = String((await getSetting("alloc_shares")) || "60,20,20").split(",").map((x) => Math.max(0, Number(x) || 0));
+  const shares = v.length === 3 && v.some((x) => x > 0) ? { SALE_OK: v[0], APPLY: v[1], EXPLORE: v[2] } : DEFAULT_SHARES;
+  _pattern = { at: Date.now(), list: slotPattern(shares) };
+  return _pattern.list;
+}
+async function pickOne(cls, excludeIds) {
+  const not = excludeIds.length ? `AND id NOT IN (${excludeIds.join(",")})` : "";
+  for (const c of FALLBACK[cls] || [cls]) {
+    const r = await get(
+      `SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(alloc_class, 'EXPLORE') = ? ${not}
+       ORDER BY COALESCE(priority, 0) DESC, last_seen_at ASC, id ASC LIMIT 1`,
+      [c]
     );
+    if (r) return r;
   }
-  const rest = await all(
-    `SELECT * FROM crawl_queue WHERE status = 'pending' ${explore.length ? `AND id <> ${Number(explore[0].id)}` : ""}
-     ORDER BY COALESCE(priority, 0) DESC, last_seen_at ASC, id ASC LIMIT ?`,
-    [Math.max(0, n - explore.length)]
-  );
-  const rows = [...rest, ...explore];
+  return null;
+}
+async function claimBatch(n) {
+  const pattern = await allocPattern();
+  const rows = [];
+  for (let i = 0; i < n; i++) {
+    const slot = pattern[_claimCount++ % pattern.length];
+    const r = await pickOne(slot, rows.map((x) => x.id));
+    if (!r) break;
+    r._slot = slot;
+    rows.push(r);
+  }
   const claimed = [];
   for (const r of rows) {
     const u = await run("UPDATE crawl_queue SET status = 'processing', attempts = attempts + 1, processed_at = datetime('now') WHERE id = ? AND status = 'pending'", [r.id]);
@@ -584,7 +605,7 @@ export async function processQueue(budget, ctx = {}) {
         let res;
         const scope = { tokens: 0 };
         try {
-          res = await keepaItemScope.run(scope, () => processQueueItem(row, { ...ctx, route: row.route || null }));
+          res = await keepaItemScope.run(scope, () => processQueueItem(row, { ...ctx, route: row.route || null, allocClass: row.alloc_class || null }));
         } catch (e) {
           res = { code: "PROCESS_ERROR", error: String((e && e.message) || e).slice(0, 200) };
         }
@@ -709,10 +730,21 @@ export async function taskYields() {
 
 export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
   const expired = await expireStale();
+  let reclass = null;
+  try {
+    reclass = await reclassifyPending(); // ブランドの学習結果を未処理の配分クラスへ反映
+  } catch {}
   const staled = await markStaleQueue();
   let pendingNow = (await queueStats()).pending;
   const { cap: queueCapNow, perDay: processedPerDay } = await queueCap();
   let backpressure = pendingNow >= queueCapNow;
+  // 1日の新規投入の上限（2026-09-27 本人指定: まず1日2,000〜2,500件）。1日8回の巡回に均等に割り振り、鮮度を保つ。
+  const dailyCap = Math.max(200, Number(await getSetting("daily_inflow_cap")) || 2500);
+  const inflowTodayRow = await get("SELECT COUNT(*) AS c FROM crawl_queue WHERE date(enqueued_at, '+9 hours') = date('now', '+9 hours')");
+  let inflowToday = Number(inflowTodayRow?.c || 0);
+  const runInflowCap = Math.max(0, Math.min(dailyCap - inflowToday, Math.ceil(dailyCap / 8)));
+  let runInflow = 0;
+  if (runInflowCap <= 0) backpressure = true;
   const allTasks = await listCrawlTasks();
   // 取得方法が無い取得元（公式APIの認証待ち・規約未確認）は、タスクごとに問い合わせず1行にまとめて記録する。
   const blocked = {};
@@ -758,6 +790,8 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     if (backpressure) {
       fetchSummary.skippedForBackpressure = tasks.length - fetchSummary.fetched;
       fetchSummary.queueCap = queueCapNow;
+      fetchSummary.dailyInflowCap = dailyCap;
+      fetchSummary.inflowToday = inflowToday + runInflow;
       fetchSummary.processedPerDay = processedPerDay;
       break;
     }
@@ -773,7 +807,8 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     else fetchSummary.failed++;
     fetchSummary.newItems += r.newItems || 0;
     pendingNow += r.newItems || 0;
-    if (pendingNow >= queueCapNow) backpressure = true; // 取得の途中でも上限に達したら止める
+    runInflow += r.newItems || 0;
+    if (pendingNow >= queueCapNow || runInflow >= runInflowCap) backpressure = true; // 取得の途中でも上限に達したら止める
     if (onProgress) await onProgress({ phase: "fetch", done: fetchSummary.fetched, total: tasks.length, fetchSummary });
   }
   if (lowYieldSkipped.length) {
@@ -793,5 +828,5 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     },
   });
   const q = await queueStats();
-  return { fetchSummary, process: proc, queue: q, stopReason: proc.stopReason, expiredStale: expired };
+  return { fetchSummary, process: proc, queue: q, stopReason: proc.stopReason, expiredStale: expired, reclass };
 }

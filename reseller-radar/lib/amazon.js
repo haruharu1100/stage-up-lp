@@ -141,6 +141,7 @@ function parseProduct(product) {
     numberOfItems: product.numberOfItems != null && Number(product.numberOfItems) > 0 ? Number(product.numberOfItems) : null,
     packageQuantity: product.packageQuantity != null && Number(product.packageQuantity) > 0 ? Number(product.packageQuantity) : null,
     packageDims: packageDims(product), // 梱包寸法・重量（納品送料の目安用・無ければ null）
+    brand: product.brand || null, // Keepaのブランド表記（出品許可のブランド集計用）
     model: product.model || null,
     partNumber: product.partNumber || null,
     salesRank,

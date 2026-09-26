@@ -35,6 +35,10 @@ console.log(`【候補の失効】当日失効 ${rp.candidatesExpired}件・失�
 console.log(`【別集計（利益商品ではない）】新規の条件付き候補 ${rp.newConditional}件 / 新規の要確認 ${rp.newManualReview}件`);
 const ku = await get("SELECT * FROM keepa_usage_daily WHERE day = ?", [today]);
 if (ku) console.log(`【Keepa ${today}】実消費 ${ku.tokens_consumed} / 呼び出し ${ku.calls} / キャッシュ命中 ${ku.cache_hits} / 残量(最新) ${ku.tokens_left_last ?? "-"} / 残量(最低) ${ku.tokens_left_min ?? "-"} / 補充待ち ${ku.wait_minutes ?? 0}分`);
+console.log("【配分クラス別】クラス|処理|実際の割合%|Keepa消費|主指標の商品|条件付き|要確認|主指標/100トークン（目標配分 出品可能な特価60・許可申請候補20・新規探索20）");
+for (const m of JSON.parse(cur.alloc_metrics_json || "[]")) {
+  console.log(`${m.cls}|${m.processed}|${m.share ?? "-"}|${m.tokens}|${m.primary}|${m.conditional}|${m.manual}|${m.primaryPer100Tokens ?? "-"}`);
+}
 console.log("【探索経路別】経路|取得元|処理|Keepa消費|主指標の商品|条件付き|要確認|主指標/100トークン");
 for (const m of JSON.parse(cur.route_metrics_json).rows) {
   console.log(`${m.route}|${m.source}|${m.processed}|${m.keepaTokens}|${m.verified}|${m.conditional}|${m.manualReview}|${m.verifiedPer100Tokens ?? "-"}`);

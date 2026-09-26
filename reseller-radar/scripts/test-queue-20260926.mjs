@@ -160,3 +160,41 @@ test("DB移行: 版の定義が1から連番で最後がSCHEMA_VERSION、実際�
   const cols = (await db.all("PRAGMA table_info(findings)")).map((c) => c.name);
   for (const c of ["listing_status", "breakeven_json", "route"]) assert.ok(cols.includes(c), c);
 });
+
+test("配分: 60/20/20 は10枠で 6/2/2、ブランド推定と配分クラス", async () => {
+  const { slotPattern, guessBrandKey, brandAliases, brandStatus, allocClassOf } = await import("../lib/brand.mjs");
+  const p = slotPattern({ SALE_OK: 60, APPLY: 20, EXPLORE: 20 });
+  assert.equal(p.length, 10);
+  assert.equal(p.filter((x) => x === "SALE_OK").length, 6);
+  assert.equal(p.filter((x) => x === "APPLY").length, 2);
+  assert.equal(p.filter((x) => x === "EXPLORE").length, 2);
+  const idx = [{ key: "zojirushi", aliases: [...brandAliases("象印マホービン(ZOJIRUSHI)"), "象印"] }];
+  assert.equal(guessBrandKey("【在庫処分】象印 炊飯器 NW-JE10", idx), "zojirushi");
+  assert.equal(guessBrandKey("タイガー 炊飯器", idx), null);
+  assert.equal(brandStatus({ allowed: 2, approval: 0 }), "ALLOWED");
+  assert.equal(brandStatus({ allowed: 0, approval: 3 }), "APPROVAL_REQUIRED");
+  assert.equal(brandStatus({ allowed: 1, approval: 1 }), "MIXED");
+  assert.equal(allocClassOf("SALE", "ALLOWED"), "SALE_OK");
+  assert.equal(allocClassOf("NORMAL", "ALLOWED"), "OK_NORMAL");
+  assert.equal(allocClassOf("SALE", "APPROVAL_REQUIRED"), "APPLY");
+  assert.equal(allocClassOf("SALE", "UNKNOWN"), "EXPLORE");
+});
+
+test("配分: 取り出しは 6/2/2 の順で、空のクラスは代わりを取る", async () => {
+  const db = await import("../lib/db.js");
+  const { processQueue, createBudget } = await import("../lib/pipeline.mjs");
+  await db.run("DELETE FROM crawl_queue");
+  const add = (k, cls) => db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, alloc_class, priority) VALUES (?, 1, 3, 'x', ?, 1000, 'pending', ?, 0)", [k, JSON.stringify({ offerKey: k, name: k, price: 1000, inStock: false }), cls]);
+  for (let i = 0; i < 20; i++) await add(`s${i}`, "SALE_OK");
+  for (let i = 0; i < 20; i++) await add(`a${i}`, "APPLY");
+  for (let i = 0; i < 20; i++) await add(`e${i}`, "EXPLORE");
+  await processQueue(createBudget({ maxMs: 60000, maxItems: 10, tokenFloor: 0 }));
+  const done = await db.all("SELECT alloc_class c, COUNT(*) n FROM crawl_queue WHERE status='done' GROUP BY 1");
+  const m = Object.fromEntries(done.map((r) => [r.c, r.n]));
+  assert.equal(m.SALE_OK, 6); assert.equal(m.APPLY, 2); assert.equal(m.EXPLORE, 2);
+  // SALE_OK が空なら代わり（OK_NORMAL→EXPLORE…）
+  await db.run("DELETE FROM crawl_queue");
+  for (let i = 0; i < 5; i++) await add(`x${i}`, "EXPLORE");
+  await processQueue(createBudget({ maxMs: 60000, maxItems: 5, tokenFloor: 0 }));
+  assert.equal((await db.get("SELECT COUNT(*) n FROM crawl_queue WHERE status='done'")).n, 5);
+});
