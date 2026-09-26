@@ -137,7 +137,8 @@ export async function searchRakuten(keyword, page = 1, env = process.env, { item
   if (!list) return { outcome: "FAILED", error: "UNEXPECTED_STRUCTURE", httpStatus: 200, items: [] };
   const items = list.map(normalizeRakutenItem).filter(Boolean);
   const total = Number(r.json.count) || 0;
-  if (items.length === 0) return total === 0 ? { outcome: "EMPTY_RESULT", items, total, httpStatus: 200 } : { outcome: "FAILED", error: "PARSE_ZERO", items, total, httpStatus: 200 };
+  // 最終ページを越えた（page×30 が総件数を超える）ときの0件は正当な0件
+  if (items.length === 0) return total === 0 || (page - 1) * 30 >= total ? { outcome: "EMPTY_RESULT", items, total, httpStatus: 200 } : { outcome: "FAILED", error: "PARSE_ZERO", items, total, httpStatus: 200 };
   return { outcome: "OK", items, total, pageCount: Number(r.json.pageCount) || null, httpStatus: 200 };
 }
 
@@ -153,7 +154,8 @@ export async function searchYahoo(query, start = 1, env = process.env, { janCode
   if (!Array.isArray(r.json.hits)) return { outcome: "FAILED", error: "UNEXPECTED_STRUCTURE", httpStatus: 200, items: [] };
   const items = r.json.hits.map(normalizeYahooItem).filter(Boolean);
   const total = Number(r.json.totalResultsAvailable) || 0;
-  if (items.length === 0) return total === 0 ? { outcome: "EMPTY_RESULT", items, total, httpStatus: 200 } : { outcome: "FAILED", error: "PARSE_ZERO", items, total, httpStatus: 200 };
+  // 最終ページを越えた（start が総件数を超える／start+results の上限1,000を越える）ときの0件は正当な0件（2026-09-26）
+  if (items.length === 0) return total === 0 || start > total || start > 950 ? { outcome: "EMPTY_RESULT", items, total, httpStatus: 200 } : { outcome: "FAILED", error: "PARSE_ZERO", items, total, httpStatus: 200 };
   return { outcome: "OK", items, total, httpStatus: 200 };
 }
 

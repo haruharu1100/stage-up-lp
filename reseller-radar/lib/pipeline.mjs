@@ -46,8 +46,10 @@ export async function keepaTokensLeft() {
 }
 
 // ── 予算 ──
-export function createBudget({ maxMs = 10 * 60 * 1000, tokenFloor = 40, maxItems = 0, isCanceled = null } = {}) {
-  return { startedAt: Date.now(), maxMs, tokenFloor, maxItems, items: 0, isCanceled, stopReason: null, lastTokens: null };
+// waitForTokens=true（定期巡回）: Keepa残量が下限を割ったら止めずに補充を待って続ける（時間予算内）。
+//   補充は20トークン/分・上限1,200。止めて次の巡回まで待つと上限を超えた補充が捨てられるため（2026-09-26 実測）。
+export function createBudget({ maxMs = 10 * 60 * 1000, tokenFloor = 40, maxItems = 0, isCanceled = null, waitForTokens = false, resumeTokens = 150 } = {}) {
+  return { startedAt: Date.now(), maxMs, tokenFloor, maxItems, items: 0, isCanceled, stopReason: null, lastTokens: null, waitForTokens, resumeTokens, waitedMs: 0 };
 }
 async function budgetStop(b, { checkTokens = false } = {}) {
   if (b.maxMs > 0 && Date.now() - b.startedAt >= b.maxMs) return (b.stopReason = "TIME_BUDGET");
@@ -55,7 +57,17 @@ async function budgetStop(b, { checkTokens = false } = {}) {
   if (b.isCanceled && (await b.isCanceled())) return (b.stopReason = "CANCELED");
   if (checkTokens) {
     b.lastTokens = await keepaTokensLeft();
-    if (b.lastTokens != null && b.lastTokens < b.tokenFloor) return (b.stopReason = "KEEPA_TOKENS");
+    if (b.lastTokens != null && b.lastTokens < b.tokenFloor) {
+      if (!b.waitForTokens) return (b.stopReason = "KEEPA_TOKENS");
+      // 補充を待つ（1分ごとに残量を確認）。時間予算が尽きたら止める。
+      while (b.lastTokens != null && b.lastTokens < b.resumeTokens) {
+        if (b.maxMs > 0 && Date.now() - b.startedAt + 60000 >= b.maxMs) return (b.stopReason = "TIME_BUDGET");
+        if (b.isCanceled && (await b.isCanceled())) return (b.stopReason = "CANCELED");
+        await sleep(60000);
+        b.waitedMs += 60000;
+        b.lastTokens = await keepaTokensLeft();
+      }
+    }
   }
   return null;
 }
@@ -86,7 +98,7 @@ async function enqueue(task, it) {
   }
   const priceChanged = ex.price != null && it.price != null && Number(ex.price) !== Number(it.price);
   const due = !ex.next_check_at || Date.parse(String(ex.next_check_at).replace(" ", "T") + "Z") <= Date.now();
-  if (ex.status !== "pending" && (priceChanged || due)) {
+  if (ex.status !== "pending" && (priceChanged || due || ex.status === "stale")) {
     await run(
       `UPDATE crawl_queue SET payload_json=?, price=?, status='pending', attempts=0, enqueued_at=datetime('now'), last_seen_at=datetime('now') WHERE id=?`,
       [payload, it.price, ex.id]
@@ -343,7 +355,9 @@ export async function processQueueItem(row, ctx = {}) {
     gate = applyGates(it, info, verdict);
   }
   // 名前検索で1つに絞れない（NAME_AMBIGUOUS）ときは、同程度に一致した全候補で採算を確認する。
-  //   どれか1つでも利益条件を満たせば「要確認」で残し（候補ASINを理由に書く）、全部だめなら除外。
+  //   ★2026-09-26 修正: 旧実装は「利益が最大の候補」を表示しており、別の高額商品を掴んで利益を過大に見せていた
+  //   （例: テントで利益6万円）。→ 全候補で利益条件を満たすときだけ「要確認」で残し、表示する利益は最小の候補にする。
+  //   1つでも条件を満たさない候補があれば、どの商品か分からない以上は除外する（誤仕入れ防止）。
   if (info.matchStatus === "NAME_AMBIGUOUS" && Array.isArray(info.alternatives) && info.alternatives.length) {
     const tried = [{ info, verdict, gate }];
     for (const alt of info.alternatives.slice(0, 4)) {
@@ -357,15 +371,19 @@ export async function processQueueItem(row, ctx = {}) {
       }
       tried.push({ info: altInfo, verdict: v, gate: g });
     }
-    const passing = tried.filter((t) => t.gate.category !== GATE_CATEGORY.EXCLUDED).sort((a, b) => (b.verdict.profit || 0) - (a.verdict.profit || 0));
-    const pick = passing[0] || tried[0];
-    info = pick.info;
-    verdict = pick.verdict;
-    gate = pick.gate;
-    if (passing.length) {
+    const allPass = tried.every((t) => t.gate.category !== GATE_CATEGORY.EXCLUDED);
+    const worst = [...tried].sort((a, b) => (a.verdict.profit || 0) - (b.verdict.profit || 0))[0];
+    info = worst.info;
+    verdict = worst.verdict;
+    gate = worst.gate;
+    if (allPass) {
       gate.category = GATE_CATEGORY.MANUAL_REVIEW;
       gate.isDeal = 0;
-      gate.reasons = [...(gate.reasons || []), `商品が1つに絞れない（候補: ${tried.map((t) => t.info.asin).join(", ")}）。正しいASINを確認してください`];
+      gate.reasons = [...(gate.reasons || []), `商品が1つに絞れない（候補: ${tried.map((t) => t.info.asin).join(", ")}）。利益は最も低い候補で表示。正しいASINを確認してください`];
+    } else {
+      gate.category = GATE_CATEGORY.EXCLUDED;
+      gate.isDeal = 0;
+      gate.reasons = [...(gate.reasons || []).filter(Boolean), `商品が1つに絞れず、候補の一部が利益条件を満たさない（候補: ${tried.map((t) => t.info.asin).join(", ")}）`];
     }
   }
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
@@ -407,7 +425,24 @@ async function claimBatch(n) {
   return claimed;
 }
 
+// 照合し直した結果、条件を満たさなくなったオファーの「以前の候補」を失効させる（履歴つき・行は消さない）。
+async function expirePreviousFinding(row, res) {
+  if (!row.offer_key || String(res.code || "").startsWith("SAVED_")) return;
+  if (["KEEPA_RATE_LIMIT", "LOOKUP_ERROR", "PROCESS_ERROR", "KEEPA_KEY_MISSING"].includes(res.code)) return; // 一時的な失敗では失効させない
+  const f = await get("SELECT id, asin, display_category FROM findings WHERE offer_key = ? AND expired_at IS NULL", [row.offer_key]);
+  if (!f) return;
+  const code = res.code === "SOLD_OUT" ? "SOLD_OUT" : res.code === "NO_MATCH" ? "MISMATCH" : res.code === "EXCLUDED" ? "MARGIN_FAIL" : res.code;
+  const text = `照合し直しで条件を満たさない（${res.code}${res.error ? ": " + String(res.error).slice(0, 160) : ""}）`;
+  await run("UPDATE findings SET display_category = 'EXPIRED', is_deal = 0, status_reason_code = ?, gate_reasons = ?, expired_at = datetime('now') WHERE id = ?", [code, text, f.id]);
+  await run(
+    `INSERT INTO candidate_status_log (target, target_id, asin, old_status, new_status, reason_code, reason_text, decided_by) VALUES ('findings', ?, ?, ?, 'EXPIRED', ?, ?, 'pipeline')`,
+    [f.id, f.asin, f.display_category, code, text]
+  );
+  await run("UPDATE notifications SET status='invalid', hidden=2, invalid_reason=?, invalidated_at=datetime('now') WHERE asin = ? AND COALESCE(status,'active')='active'", [`${code}: ${text}`, f.asin]);
+}
+
 async function finishItem(row, res) {
+  await expirePreviousFinding(row, res);
   const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
   if (transient && row.attempts + 1 < 3) {
     // 一時的な失敗は後ろへ回して再試行（最大3回）
@@ -503,8 +538,27 @@ export async function expireStale() {
   return rows.length;
 }
 
+// 取得しすぎの防止（2026-09-26）: 未処理が処理能力を大きく超えているときは新しい取得を控える。
+//   Keepaの上限（名前検索なら約2,900件/日、JANなら最大約28,800件/日）に対し、1巡回で5,000件以上取得して
+//   2万件以上たまり、古い価格のまま待つ商品が増えていた。
+const QUEUE_HIGH_WATER = Math.max(500, parseInt(process.env.QUEUE_HIGH_WATER || "3000", 10) || 3000);
+const QUEUE_STALE_HOURS = Math.max(6, parseInt(process.env.QUEUE_STALE_HOURS || "48", 10) || 48);
+
+// 取得から QUEUE_STALE_HOURS 以上たっても未処理の商品は「古い」として処理対象から外す（行は残す）。
+//   次にその商品が取得されたときに新しい価格で pending に戻る。
+export async function markStaleQueue() {
+  const r = await run(
+    "UPDATE crawl_queue SET status = 'stale', result = 'STALE_PRICE', processed_at = datetime('now') WHERE status = 'pending' AND julianday('now') - julianday(last_seen_at) > ?",
+    [QUEUE_STALE_HOURS / 24]
+  );
+  return r.changes || 0;
+}
+
 export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThanMin = 0, onProgress = null, runId = null } = {}) {
   const expired = await expireStale();
+  const staled = await markStaleQueue();
+  const pendingNow = (await queueStats()).pending;
+  const backpressure = pendingNow >= QUEUE_HIGH_WATER;
   const allTasks = await listCrawlTasks();
   // 取得方法が無い取得元（公式APIの認証待ち・規約未確認）は、タスクごとに問い合わせず1行にまとめて記録する。
   const blocked = {};
@@ -528,6 +582,10 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     fetchSummary.byOutcome[b.access.status] = (fetchSummary.byOutcome[b.access.status] || 0) + b.n;
   }
   for (const t of tasks) {
+    if (backpressure) {
+      fetchSummary.skippedForBackpressure = tasks.length;
+      break;
+    }
     if (Date.now() >= fetchDeadline) break;
     if (budget.isCanceled && (await budget.isCanceled())) break;
     if (fetchOnlyOlderThanMin > 0 && t.last_run && Date.now() - Date.parse(String(t.last_run).replace(" ", "T") + "Z") < fetchOnlyOlderThanMin * 60000) continue;

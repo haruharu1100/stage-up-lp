@@ -224,3 +224,26 @@ test("取り出し順: JANありを優先しつつ、JANなしも毎回最低1�
   const done = (await db.all("SELECT offer_key FROM crawl_queue WHERE status='done' ORDER BY offer_key")).map((r) => r.offer_key);
   assert.deepEqual(done, ["new-jan-1", "new-jan-2", "old-nojan-1"]);
 });
+
+test("取得しすぎ防止: 48時間以上未処理の商品は stale にし、再取得されたら pending に戻る", async () => {
+  const db = await import("../lib/db.js");
+  const { markStaleQueue } = await import("../lib/pipeline.mjs");
+  await db.run("DELETE FROM crawl_queue");
+  await db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, last_seen_at) VALUES ('old', 1, 4, 'yahoo_api', '{}', 1000, 'pending', datetime('now','-3 days'))");
+  await db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, last_seen_at) VALUES ('new', 1, 4, 'yahoo_api', '{}', 1000, 'pending', datetime('now'))");
+  assert.equal(await markStaleQueue(), 1);
+  assert.equal((await db.get("SELECT status FROM crawl_queue WHERE offer_key='old'")).status, "stale");
+  assert.equal((await db.get("SELECT status FROM crawl_queue WHERE offer_key='new'")).status, "pending");
+});
+
+test("照合し直して条件を満たさなくなったら、以前の候補を理由つきで失効させる", async () => {
+  const db = await import("../lib/db.js");
+  const { processQueue, createBudget } = await import("../lib/pipeline.mjs");
+  await db.run("DELETE FROM crawl_queue");
+  await db.run("INSERT INTO findings (offer_key, asin, product_name, display_category, profit) VALUES ('re1', 'B0TEST', 'x', 'MANUAL_REVIEW', 5000)");
+  await db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status) VALUES ('re1', 1, 4, 'yahoo_api', ?, 1000, 'pending')", [JSON.stringify({ offerKey: "re1", name: "x", price: 1000, inStock: false })]);
+  await processQueue(createBudget({ maxMs: 60000, tokenFloor: 0 }));
+  const f = await db.get("SELECT display_category, status_reason_code FROM findings WHERE offer_key='re1'");
+  assert.equal(f.display_category, "EXPIRED");
+  assert.equal(f.status_reason_code, "SOLD_OUT");
+});
