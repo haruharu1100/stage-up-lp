@@ -161,7 +161,9 @@ export async function computeRouteMetrics(day = todayJst()) {
 //   ⑥ 実際に買える状態だった割合 = その日に再確認した候補のうち、失効せず（在庫あり・価格条件を維持）残った割合
 export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pending }) {
   const JSTd = (c) => `date(${c}, '+9 hours') = ?`;
-  const inflow = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE ${JSTd("first_enqueued_at")}`, [day]);
+  // ① 流入 = その日にキューへ入った件数（新規＋価格変更・再確認時期による再投入）。うち初登場は first_enqueued_at（2026-09-26〜記録）
+  const inflow = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE ${JSTd("enqueued_at")}`, [day]);
+  const firstSeen = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE ${JSTd("first_enqueued_at")}`, [day]);
   const processed = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE ${JSTd("processed_at")} AND result IS NOT NULL AND status IN ('done','failed')`, [day]);
   const rv = await all(
     `SELECT reason_code, new_status FROM candidate_status_log WHERE ${JSTd("decided_at")} AND decided_by IN ('ui','daily-reverify','reverify')`,
@@ -171,6 +173,7 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
   const stillBuyable = rv.filter((r) => r.reason_code === "REVERIFIED" && r.new_status && r.new_status !== "EXPIRED").length;
   return {
     newInflow: Number(inflow?.c || 0),
+    firstSeenInflow: Number(firstSeen?.c || 0),
     processed: Number(processed?.c || 0),
     queueRemaining: queue_pending,
     newVerifiedCandidates: primary_kpi,

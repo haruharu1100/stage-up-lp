@@ -572,6 +572,13 @@ export async function processQueue(budget, ctx = {}) {
       break;
     }
     if (results.some((r) => r.code === "KEEPA_RATE_LIMIT")) await sleep(15000);
+    // 使用量・残量は5分ごとに書き出す（巡回の途中でも日次の数字に反映される）
+    if (Date.now() - (budget.lastFlushAt || budget.startedAt) > 5 * 60 * 1000) {
+      budget.lastFlushAt = Date.now();
+      try {
+        await flushKeepaUsage();
+      } catch {}
+    }
     if (ctx.onProgress) await ctx.onProgress({ processed, counts });
   }
   try {
