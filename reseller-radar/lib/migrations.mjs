@@ -203,12 +203,7 @@ export const MIGRATIONS = [
       ["kpi_daily", "report_json", "TEXT"],
     ],
   },
-];
-
-// db.js から呼ばれる。client は @libsql/client、hasColumn(table,col) を渡す。
-export async function runMigrations(client, { addColumnIfMissing, getVersion, setVersion }) {
-  const current = Number(await getVersion()) || 0;
-  const applied = [  {
+  {
     version: 6,
     name: "2026-09-26 出品可否（出品制限）の確認結果",
     sql: [],
@@ -219,6 +214,11 @@ export async function runMigrations(client, { addColumnIfMissing, getVersion, se
     ],
   },
 ];
+
+// db.js から呼ばれる。client は @libsql/client、hasColumn(table,col) を渡す。
+export async function runMigrations(client, { addColumnIfMissing, getVersion, setVersion }) {
+  const current = Number(await getVersion()) || 0;
+  const applied = [];
   for (const m of MIGRATIONS) {
     if (m.version <= current) continue;
     for (const sql of m.sql) await client.execute(sql);

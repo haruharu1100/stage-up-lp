@@ -151,3 +151,12 @@ test("出品可否: 制限なし=ALLOWED、許可が必要=APPROVAL_REQUIRED、�
   delete process.env.SP_SELLER_ID;
   assert.equal((await getListingRestriction("B000000000")).status, "UNKNOWN");
 });
+
+test("DB移行: 版の定義が1から連番で最後がSCHEMA_VERSION、実際に最新の列ができる", async () => {
+  const { MIGRATIONS, SCHEMA_VERSION } = await import("../lib/migrations.mjs");
+  assert.deepEqual(MIGRATIONS.map((m) => m.version), Array.from({ length: SCHEMA_VERSION }, (_, i) => i + 1));
+  const db = await import("../lib/db.js");
+  assert.equal(String(await db.getSetting("schema_version")), String(SCHEMA_VERSION));
+  const cols = (await db.all("PRAGMA table_info(findings)")).map((c) => c.name);
+  for (const c of ["listing_status", "breakeven_json", "route"]) assert.ok(cols.includes(c), c);
+});
