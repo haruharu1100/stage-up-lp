@@ -110,6 +110,10 @@ function Detail({ id, onReverified }) {
           </td></tr>
           <tr><th>商品一致</th><td>{f.match_status || "—"}{f.attribute_conflicts ? `（注意: ${f.attribute_conflicts}）` : ""}</td></tr>
           <tr><th>状態の注意</th><td>{f.condition_flags || "なし"}</td></tr>
+          <tr><th>出品できるか</th><td style={{ color: f.listing_status && f.listing_status !== "ALLOWED" ? "#b42318" : undefined }}>
+            {{ ALLOWED: "出品可能", APPROVAL_REQUIRED: "出品許可が必要", RESTRICTED: "出品できない", UNKNOWN: "確認できず" }[f.listing_status] || "未確認"}
+            {f.listing_reasons ? `（${f.listing_reasons}）` : ""}{f.listing_checked_at ? ` 確認 ${jst(f.listing_checked_at)}` : ""}
+          </td></tr>
           <tr><th>購入可能数量</th><td>{f.purchasable_qty ?? "不明（取得元から取れない）"}</td></tr>
         </tbody>
       </table>

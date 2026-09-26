@@ -82,7 +82,7 @@ export async function reverifyFinding(findingId, { by = "ui" } = {}) {
   const after = await get("SELECT id, display_category, buy_price, amazon_price, profit FROM findings WHERE offer_key = ?", [f.offer_key]);
   if (!res.code.startsWith("SAVED_")) {
     const code = res.code === "NO_MATCH" ? "MISMATCH" : res.code === "EXCLUDED" ? "MARGIN_FAIL" : res.code;
-    await expireFinding(f, code, `再確認で条件を満たさない（${res.code}${res.reasons ? ": " + res.reasons.join(" / ") : ""}）`, { price: fresh.price }, by);
+    await expireFinding(f, code, `再確認で条件を満たさない（${res.code}${res.reasons ? ": " + res.reasons.join(" / ") : ""}）${res.error ? " " + String(res.error).slice(0, 200) : ""}`, { price: fresh.price, error: res.error || null }, by);
     return { code: "EXPIRED", reason: code };
   }
   await logStatus({
