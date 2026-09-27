@@ -247,8 +247,9 @@ export async function computeSlotFill(qWhere) {
 
 // 探索方法の比較（2026-09-27〜 7日間）: 従来（店舗で大量取得→照合）と 逆引き（出品可能ASIN→仕入れ先を検索）
 //   同じKeepa消費量で比べるため「100トークンあたり」を併記する。古いキューの消化件数や保存数は成果にしない。
-export async function computeMethodMetrics(day = todayJst()) {
-  const JSTd = (c) => `date(${c}, '+9 hours') = '${day}'`;
+export async function computeMethodMetrics(day = todayJst(), { since = null } = {}) {
+  // since（UTCの "YYYY-MM-DD HH:MM:SS"）を渡すと、その時刻からの累計（7日比較用）
+  const JSTd = (c) => (since ? `${c} >= '${since}'` : `date(${c}, '+9 hours') = '${day}'`);
   const method = `CASE WHEN COALESCE(q.route,'') = 'REVERSE' THEN 'REVERSE' ELSE 'FORWARD' END`;
   const q = await all(
     `SELECT ${method} AS m, COUNT(*) AS processed, SUM(COALESCE(q.keepa_tokens,0)) AS tokens,
