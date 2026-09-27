@@ -88,6 +88,7 @@ export async function computeKpiForDay(day = todayJst()) {
   );
 
   const route_metrics = await computeRouteMetrics(day);
+  const method_metrics = await computeMethodMetrics(day);
   const alloc_metrics = await computeAllocMetrics(`date(processed_at, '+9 hours') = '${day}'`, `date(f.first_found_at, '+9 hours') = '${day}'`);
   const report = await dailyReport(day, { primary_kpi, keepa_tokens, queue_pending });
 
@@ -97,7 +98,7 @@ export async function computeKpiForDay(day = todayJst()) {
     conditional_breakdown: JSON.stringify(breakdown), expected_profit_sum, purchasable_qty_known,
     keepa_tokens, keepa_cache_hit_rate, expired_price, expired_mismatch, expired_cost, expired_other,
     first_result_sec, primary_kpi, detail_json: JSON.stringify({ fetchOutcomes: fo, expiredByCode: exMap }),
-    route_metrics_json: JSON.stringify(route_metrics), report_json: JSON.stringify(report), alloc_metrics_json: JSON.stringify(alloc_metrics),
+    route_metrics_json: JSON.stringify(route_metrics), report_json: JSON.stringify(report), alloc_metrics_json: JSON.stringify(alloc_metrics), method_metrics_json: JSON.stringify(method_metrics),
   };
   const keys = Object.keys(rec);
   await run(
@@ -242,4 +243,47 @@ export async function computeSlotFill(qWhere) {
     `SELECT alloc_slot AS slot, COALESCE(alloc_class,'?') AS cls, COUNT(*) AS n, SUM(COALESCE(keepa_tokens,0)) AS tokens
      FROM crawl_queue WHERE status IN ('done','failed') AND result IS NOT NULL AND alloc_slot IS NOT NULL AND ${qWhere} GROUP BY 1,2 ORDER BY 1,2`
   );
+}
+
+// 探索方法の比較（2026-09-27〜 7日間）: 従来（店舗で大量取得→照合）と 逆引き（出品可能ASIN→仕入れ先を検索）
+//   同じKeepa消費量で比べるため「100トークンあたり」を併記する。古いキューの消化件数や保存数は成果にしない。
+export async function computeMethodMetrics(day = todayJst()) {
+  const JSTd = (c) => `date(${c}, '+9 hours') = '${day}'`;
+  const method = `CASE WHEN COALESCE(q.route,'') = 'REVERSE' THEN 'REVERSE' ELSE 'FORWARD' END`;
+  const q = await all(
+    `SELECT ${method} AS m, COUNT(*) AS processed, SUM(COALESCE(q.keepa_tokens,0)) AS tokens,
+            SUM(q.result LIKE 'SAVED_%' OR q.result IN ('EXCLUDED','NO_MARKET_ACTIVITY') OR q.result LIKE 'HOLD%') AS matched,
+            SUM((q.result LIKE 'SAVED_%' OR q.result IN ('EXCLUDED','NO_MARKET_ACTIVITY') OR q.result LIKE 'HOLD%') AND q.last_match_status IN ('JAN_VERIFIED','MODEL_VERIFIED')) AS accurate,
+            SUM((q.result LIKE 'SAVED_%' OR q.result IN ('EXCLUDED','NO_MARKET_ACTIVITY') OR q.result LIKE 'HOLD%') AND l.status = 'ALLOWED') AS listable
+     FROM crawl_queue q LEFT JOIN asin_listing l ON l.asin = q.last_asin
+     WHERE q.status IN ('done','failed') AND q.result IS NOT NULL AND ${JSTd("q.processed_at")} GROUP BY 1`
+  );
+  const f = await all(
+    `SELECT CASE WHEN COALESCE(f.route,'') = 'REVERSE' THEN 'REVERSE' ELSE 'FORWARD' END AS m,
+            COUNT(DISTINCT CASE WHEN f.display_category='CONDITIONAL' THEN f.asin END) AS cost_waiting,
+            COUNT(DISTINCT CASE WHEN f.display_category='VERIFIED_PROFIT' AND f.listing_status='ALLOWED' AND COALESCE(f.unknown_costs,'')='' THEN f.asin END) AS primary_items,
+            COUNT(DISTINCT CASE WHEN f.supply_type='ONE_OFF' THEN f.asin END) AS one_off,
+            COUNT(DISTINCT CASE WHEN f.supply_type='RECURRING' THEN f.asin END) AS recurring
+     FROM findings f WHERE f.expired_at IS NULL AND ${JSTd("f.first_found_at")} GROUP BY 1`
+  );
+  const rv = await all(`SELECT reason FROM source_fetch_log WHERE outcome = 'REVERSE_SEARCH' AND ${JSTd("fetched_at")}`);
+  const entry = {};
+  const agg = rv.reduce((a, r) => { try { const j = JSON.parse(r.reason || "{}"); for (const [k, v] of Object.entries(j)) if (typeof v === "number") a[k] = (a[k] || 0) + v; } catch {} return a; }, {});
+  for (const m of ["FORWARD", "REVERSE"]) {
+    const a = q.find((x) => x.m === m) || {};
+    const b = f.find((x) => x.m === m) || {};
+    const tokens = Number(a.tokens || 0), matched = Number(a.matched || 0);
+    const per100 = (n) => (tokens ? Math.round((n / tokens) * 10000) / 100 : null);
+    entry[m] = {
+      method: m === "REVERSE" ? "逆引き" : "従来",
+      processed: Number(a.processed || 0), keepaTokens: tokens, matched,
+      accurateMatchRate: matched ? Math.round((Number(a.accurate || 0) / matched) * 1000) / 10 : null,
+      listableRate: matched ? Math.round((Number(a.listable || 0) / matched) * 1000) / 10 : null,
+      costWaiting: Number(b.cost_waiting || 0), primary: Number(b.primary_items || 0),
+      oneOffCandidates: Number(b.one_off || 0), recurringCandidates: Number(b.recurring || 0),
+      per100Tokens: { accurate: per100(Number(a.accurate || 0)), listable: per100(Number(a.listable || 0)), costWaiting: per100(Number(b.cost_waiting || 0)), primary: per100(Number(b.primary_items || 0)) },
+    };
+  }
+  entry.REVERSE.entrance = agg; // 逆引きの入口（検索した対象・見つかったオファー・上限以下・上限超え・不一致・状態で除外）
+  return entry;
 }

@@ -187,6 +187,7 @@ test("配分: 取り出しは 6/2/2 の順で、空のクラスは代わりを�
   const db = await import("../lib/db.js");
   const { processQueue, createBudget } = await import("../lib/pipeline.mjs");
   await db.run("DELETE FROM crawl_queue");
+  await db.run("UPDATE settings SET value = '0' WHERE key = 'reverse_share'"); // この試験は逆引き枠なしの 6/2/2 を確認する
   const add = (k, cls) => db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, alloc_class, priority) VALUES (?, 1, 3, 'x', ?, 1000, 'pending', ?, 0)", [k, JSON.stringify({ offerKey: k, name: k, price: 1000, inStock: false }), cls]);
   for (let i = 0; i < 20; i++) await add(`s${i}`, "SALE_OK");
   for (let i = 0; i < 20; i++) await add(`a${i}`, "APPLY");
@@ -209,4 +210,30 @@ test("出品可能枠: ASINで確認済みのALLOWEDだけ。ブランド多数�
   assert.deepEqual(allocClassOf("NORMAL", "UNKNOWN", null), { cls: "EXPLORE", basis: "NONE" });
   assert.deepEqual(allocClassOf("SALE", "UNKNOWN", "APPROVAL_REQUIRED"), { cls: "APPLY", basis: "BRAND_HINT" });
   assert.deepEqual(allocClassOf("SALE", "RESTRICTED", "ALLOWED"), { cls: "BLOCKED", basis: "ASIN" });
+});
+
+test("逆引き: 仕入れ値の上限は全ゲートの境目、入口はJAN一致必須・JANが無ければ型番一致", async () => {
+  const { maxBuyPrice } = await import("../lib/breakeven.mjs");
+  const { offerMatchesTarget } = await import("../lib/reverse-search.mjs");
+  const S = 10000, C = 1500;
+  const m = maxBuyPrice(S, C);
+  const at = (b) => calculateProfit({ salePrice: S, buyPrice: b, referralFee: 1000, fbaFee: 500, supplierShipping: 0 });
+  const ok = (p) => p.grossProfit >= 1500 && p.profitRate >= 10 && p.roi >= 15 && p.stress.priceDrops.find((d) => Math.abs(d.drop - 0.1) < 1e-9).profitable && p.stress.feeIncreases.find((f) => f.increase === 500).profitable;
+  assert.ok(ok(at(m)));
+  assert.ok(!ok(at(m + 1)));
+  assert.equal(maxBuyPrice(1000, 900), 0);
+  assert.equal(offerMatchesTarget({ jan: "4901234567890", name: "x" }, { jan: "4901234567890" }), true);
+  assert.equal(offerMatchesTarget({ jan: "4901234567891", name: "x" }, { jan: "4901234567890" }), false);
+  assert.equal(offerMatchesTarget({ jan: null, name: "パナソニック DUM5300MA 電源ユニット" }, { jan: "4547441710083", model: "DUM5300MA" }), true);
+  assert.equal(offerMatchesTarget({ jan: null, name: "パナソニック 電源ユニット" }, { jan: "4547441710083", model: "DUM5300MA" }), false);
+});
+
+test("供給: 在庫処分・現品限りは1回限り、7日以上に3日観測か複数店舗なら継続、想定販売数は根拠つき推定", async () => {
+  const { classifySupply, expectedMonthlySales } = await import("../lib/supply.mjs");
+  assert.equal(classifySupply("【在庫処分】象印 炊飯器").type, "ONE_OFF");
+  assert.equal(classifySupply("象印 炊飯器", { days: 4, spanDays: 8 }).type, "RECURRING");
+  assert.equal(classifySupply("象印 炊飯器", { stores: 3 }).type, "RECURRING");
+  assert.equal(classifySupply("象印 炊飯器", { days: 1, spanDays: 0 }).type, "UNKNOWN");
+  assert.equal(expectedMonthlySales(null, 3).value, null);
+  assert.equal(expectedMonthlySales(100, 4).value, 20);
 });

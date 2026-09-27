@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export const MIGRATIONS = [
   {
@@ -261,6 +261,56 @@ export const MIGRATIONS = [
       ["crawl_queue", "refreshed_at", "TEXT"], // 期限切れ前後に仕入れ価格・在庫を取り直した時刻
       ["asin_listing", "condition_type", "TEXT"],
       ["asin_listing", "marketplace_id", "TEXT"],
+    ],
+  },
+  {
+    version: 9,
+    name: "2026-09-27 商品とオファーの結び付き履歴・逆引き探索・供給量の記録・探索方法の比較",
+    sql: [
+      // 商品(ASIN)と店舗オファーの結び付き。上書きせず追記する（last_asin の上書き・未記録で履歴が消えた問題の再発防止）
+      `CREATE TABLE IF NOT EXISTS offer_asin_links (
+        offer_key TEXT NOT NULL,
+        asin TEXT NOT NULL,
+        relation TEXT NOT NULL,           -- matched（最終判定のASIN）/ alternative（同程度に一致した別候補）/ economics（採算を記録したASIN）/ legacy（旧データから復元）
+        match_status TEXT,
+        first_at TEXT DEFAULT (datetime('now')),
+        last_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (offer_key, asin, relation)
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_links_asin ON offer_asin_links(asin)`,
+      // 逆引き探索の対象（このアカウントで出品可能と確認したASIN）
+      `CREATE TABLE IF NOT EXISTS target_products (
+        asin TEXT PRIMARY KEY,
+        jan TEXT, model TEXT, brand TEXT, title TEXT,
+        sale_price INTEGER, costs_ex_buy INTEGER,
+        max_buy INTEGER,                  -- 未確認費用を0円とした場合の「検討できる仕入れ値の上限」（全ゲート）
+        listing_status TEXT, listing_checked_at TEXT,
+        searches INTEGER DEFAULT 0, offers_found INTEGER DEFAULT 0, offers_under_cap INTEGER DEFAULT 0,
+        last_searched_at TEXT, updated_at TEXT DEFAULT (datetime('now'))
+      )`,
+      // 店舗オファーの観測（1日1行）。再入荷・継続して仕入れられるかの判断に使う
+      `CREATE TABLE IF NOT EXISTS offer_daily_seen (
+        offer_key TEXT NOT NULL,
+        day TEXT NOT NULL,
+        price INTEGER, in_stock INTEGER, jan TEXT,
+        PRIMARY KEY (offer_key, day)
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_daily_seen_jan ON offer_daily_seen(jan)`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('method_compare_started_at', datetime('now'))`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('reverse_share', '30')`,
+      // 旧データから結び付きを復元
+      `INSERT OR IGNORE INTO offer_asin_links (offer_key, asin, relation, match_status, first_at, last_at)
+         SELECT offer_key, asin, 'legacy', match_status, COALESCE(first_found_at, found_at), found_at FROM findings WHERE offer_key IS NOT NULL AND asin IS NOT NULL`,
+      `INSERT OR IGNORE INTO offer_asin_links (offer_key, asin, relation, match_status)
+         SELECT offer_key, last_asin, 'matched', last_match_status FROM crawl_queue WHERE last_asin IS NOT NULL`,
+    ],
+    columns: [
+      ["findings", "supply_type", "TEXT"], // ONE_OFF（1回限り）/ RECURRING（継続して仕入れられそう）/ UNKNOWN
+      ["findings", "supply_evidence", "TEXT"],
+      ["findings", "expected_monthly_sales", "REAL"],
+      ["findings", "expected_sales_basis", "TEXT"],
+      ["kpi_daily", "method_metrics_json", "TEXT"],
+      ["crawl_queue", "reverse_asin", "TEXT"],
     ],
   },
 ];

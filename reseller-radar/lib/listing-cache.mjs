@@ -107,7 +107,8 @@ export async function reclassifyPending() {
   _maps = { at: 0, v: null };
   const idx = await brandIndex();
   const maps = await cachedMaps();
-  const rows = await all("SELECT id, payload_json, route, alloc_class, alloc_basis, brand_key, last_asin, last_match_status FROM crawl_queue WHERE status = 'pending'");
+  // 逆引きの行（route=REVERSE）は配分クラスを変えない
+  const rows = await all("SELECT id, payload_json, route, alloc_class, alloc_basis, brand_key, last_asin, last_match_status FROM crawl_queue WHERE status = 'pending' AND COALESCE(route,'') <> 'REVERSE'");
   const groups = {};
   for (const r of rows) {
     let it = {};

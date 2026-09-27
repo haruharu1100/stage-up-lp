@@ -1,0 +1,126 @@
+// =====================================================================
+// 逆引き探索（2026-09-27）: 「このアカウントで出品可能と確認したASIN」→ JAN/型番で仕入れ先の価格・在庫を検索
+//   ・対象: asin_listing で ALLOWED（ASIN・この出品者・日本・新品で制限なし、7日以内に確認）
+//   ・仕入れ値の上限: Amazon採用価格と手数料・既定の利益基準から「この金額以下なら検討できる仕入れ値」を計算
+//     （未確認費用〈仕入送料・納品送料・梱包・返品引当〉は0円とした上限＝実費ではない）
+//   ・上限以下のオファーだけキューに入れる（route=REVERSE）。照合では JAN/型番で確実に一致し狙ったASINと同じものだけ候補
+//   ・JAN・型番・入数・状態が一致しない商品は入れない（状態の注意語つきは入口で除外、入数は照合で確認）
+// =====================================================================
+import { get, all, run } from "./db.js";
+import { searchRakuten, searchYahoo } from "./sources/official-api.mjs";
+import { conditionFlags } from "./condition.mjs";
+import { extractModelCandidates } from "./match.mjs";
+
+const HOST = "https://sellingpartnerapi-fe.amazon.com";
+const MP = "A1VC38T7YXB528";
+const normJan = (j) => String(j || "").replace(/\D/g, "").replace(/^0+/, "");
+const normModel = (m) => String(m || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+export { maxBuyPrice } from "./breakeven.mjs";
+import { maxBuyPrice } from "./breakeven.mjs";
+
+async function spToken() {
+  const r = await fetch("https://api.amazon.com/auth/o2/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: (process.env.SP_REFRESH_TOKEN || "").trim(), client_id: (process.env.SP_CLIENT_ID || "").trim(), client_secret: (process.env.SP_CLIENT_SECRET || "").trim() }) });
+  if (!r.ok) return null;
+  return (await r.json()).access_token;
+}
+async function catalogInfo(token, asin) {
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(`${HOST}/catalog/2022-04-01/items/${asin}?marketplaceIds=${MP}&includedData=summaries,identifiers`, { headers: { "x-amz-access-token": token } });
+    if (r.status === 429) { await new Promise((s) => setTimeout(s, 2000)); continue; }
+    if (r.status !== 200) return null;
+    const j = await r.json();
+    const ids = (j?.identifiers?.[0]?.identifiers || []);
+    const jan = (ids.find((x) => x.identifierType === "JAN") || ids.find((x) => x.identifierType === "EAN") || {}).identifier || null;
+    const s = j?.summaries?.[0] || {};
+    return { jan, model: s.modelNumber || s.partNumber || null, brand: s.brand || null, title: s.itemName || null };
+  }
+  return null;
+}
+
+// 対象の商品表を作る／更新する（出品可能なASIN。採算が分かっているものだけ上限を計算）
+export async function buildTargets() {
+  const allowed = await all(`SELECT asin, checked_at FROM asin_listing WHERE status = 'ALLOWED' AND julianday('now') - julianday(checked_at) <= 7`);
+  const token = await spToken();
+  let added = 0, noEcon = 0;
+  for (const a of allowed) {
+    const ex = await get("SELECT * FROM target_products WHERE asin = ?", [a.asin]);
+    const e = await get("SELECT sale_price, costs_ex_buy, jan FROM asin_economics WHERE asin = ?", [a.asin]);
+    let info = ex && (ex.jan || ex.model) ? { jan: ex.jan, model: ex.model, brand: ex.brand, title: ex.title } : null;
+    if (!info && token) {
+      info = await catalogInfo(token, a.asin);
+      await new Promise((s) => setTimeout(s, 600));
+    }
+    if (!e) noEcon++;
+    const maxBuy = e ? maxBuyPrice(e.sale_price, e.costs_ex_buy) : null;
+    await run(
+      `INSERT INTO target_products (asin, jan, model, brand, title, sale_price, costs_ex_buy, max_buy, listing_status, listing_checked_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ALLOWED', ?, datetime('now'))
+       ON CONFLICT(asin) DO UPDATE SET jan = COALESCE(excluded.jan, jan), model = COALESCE(excluded.model, model), brand = COALESCE(excluded.brand, brand),
+         title = COALESCE(excluded.title, title), sale_price = excluded.sale_price, costs_ex_buy = excluded.costs_ex_buy, max_buy = excluded.max_buy,
+         listing_status = 'ALLOWED', listing_checked_at = excluded.listing_checked_at, updated_at = excluded.updated_at`,
+      [a.asin, info?.jan || e?.jan || null, info?.model || null, info?.brand || null, info?.title || null, e?.sale_price ?? null, e?.costs_ex_buy ?? null, maxBuy, a.checked_at]
+    );
+    if (!ex) added++;
+  }
+  // 出品可能でなくなった対象は外す（行は残し listing_status を更新）
+  await run(`UPDATE target_products SET listing_status = 'NOT_ALLOWED_NOW' WHERE asin NOT IN (SELECT asin FROM asin_listing WHERE status = 'ALLOWED' AND julianday('now') - julianday(checked_at) <= 7)`);
+  return { targets: allowed.length, added, noEcon };
+}
+
+async function reverseTask(supplierId) {
+  const name = supplierId === 3 ? "逆引き（楽天・出品可能ASINから）" : "逆引き（Yahoo!・出品可能ASINから）";
+  let t = await get("SELECT t.*, s.name AS supplier_name FROM tasks t LEFT JOIN suppliers s ON s.id = t.supplier_id WHERE t.name = ?", [name]);
+  if (!t) {
+    await run("INSERT INTO tasks (name, supplier_id, url, enabled) VALUES (?, ?, ?, 0)", [name, supplierId, `reverse://${supplierId}`]);
+    t = await get("SELECT t.*, s.name AS supplier_name FROM tasks t LEFT JOIN suppliers s ON s.id = t.supplier_id WHERE t.name = ?", [name]);
+  }
+  t._route = "REVERSE";
+  return t;
+}
+
+// 仕入れ先の商品が対象と同じか（入口のふるい）: JANが両方あれば一致必須。JANが無ければ型番が商品名に含まれること
+export function offerMatchesTarget(item, target) {
+  const tj = normJan(target.jan), ij = normJan(item.jan);
+  if (tj && ij) return tj === ij;
+  const tm = normModel(target.model);
+  if (tm && tm.length >= 5) return extractModelCandidates(item.name || "", null).some((c) => c.value === tm) || normModel(item.name).includes(tm);
+  return false;
+}
+
+// 対象を古い順に検索し、上限以下のオファーをキューへ。戻り値は件数の内訳
+export async function runReverseSearch({ limit = 60, enqueue } = {}) {
+  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0 };
+  const targets = await all(
+    `SELECT * FROM target_products WHERE listing_status = 'ALLOWED' AND (jan IS NOT NULL OR model IS NOT NULL)
+     ORDER BY (last_searched_at IS NULL) DESC, last_searched_at ASC LIMIT ?`, [limit]);
+  out.targets = targets.length;
+  const tY = await reverseTask(4), tR = await reverseTask(3);
+  for (const t of targets) {
+    const found = [];
+    const y = t.jan ? await searchYahoo("", 1, process.env, { janCode: t.jan }) : t.model ? await searchYahoo(`${t.brand || ""} ${t.model}`.trim(), 1) : { items: [] };
+    for (const it of y.items || []) found.push({ it, task: tY });
+    const q = t.jan || (t.model ? `${t.brand || ""} ${t.model}`.trim() : null);
+    const r = q ? await searchRakuten(q, 1) : { items: [] };
+    for (const it of r.items || []) found.push({ it, task: tR });
+    out.searched++;
+    let under = 0;
+    for (const { it, task } of found) {
+      out.offers++;
+      if (!offerMatchesTarget(it, t)) { out.mismatch++; continue; }
+      out.matched++;
+      if (conditionFlags(it.name).length || it.condition === "used") { out.condition++; continue; }
+      if (t.max_buy == null) { out.noCap++; continue; }
+      const ship = it.shipping && it.shipping.status === "KNOWN" ? Number(it.shipping.amount) || 0 : 0;
+      if (Number(it.price) + ship > t.max_buy) { out.overCap++; continue; }
+      out.underCap++; under++;
+      it.reverseAsin = t.asin;
+      await enqueue(task, it);
+      await run(`UPDATE crawl_queue SET route = 'REVERSE', alloc_class = 'REVERSE', alloc_basis = 'ASIN', reverse_asin = ?, priority = COALESCE(priority,0) + 50 WHERE offer_key = ? AND status = 'pending'`, [t.asin, it.offerKey]);
+      out.enqueued++;
+    }
+    await run(`UPDATE target_products SET searches = searches + 1, offers_found = offers_found + ?, offers_under_cap = offers_under_cap + ?, last_searched_at = datetime('now') WHERE asin = ?`, [found.length, under, t.asin]);
+  }
+  return out;
+}

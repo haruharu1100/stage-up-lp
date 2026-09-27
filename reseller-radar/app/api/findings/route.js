@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth.mjs";
 import { all, get } from "@/lib/db";
 import { expireFinding } from "@/lib/reverify.mjs";
+import { maxBuyPrice } from "@/lib/breakeven.mjs";
 
 export const runtime = "nodejs";
 
@@ -29,7 +30,10 @@ export async function GET(req) {
       "SELECT old_status, new_status, reason_code, reason_text, decided_by, decided_at FROM candidate_status_log WHERE target = 'findings' AND target_id = ? ORDER BY id DESC",
       [id]
     );
-    return NextResponse.json({ finding: f, offers, history }, { headers: { "Cache-Control": "no-store" } });
+    // 検討できる仕入れ値の上限（未確認費用0円の場合・全ゲート）と、今の仕入れ値での未確認費用の許容額
+    const econ = f.asin ? await get("SELECT sale_price, costs_ex_buy, observed_at FROM asin_economics WHERE asin = ?", [f.asin]) : null;
+    const maxBuy = econ ? { value: maxBuyPrice(econ.sale_price, econ.costs_ex_buy), salePrice: econ.sale_price, observedAt: econ.observed_at } : null;
+    return NextResponse.json({ finding: f, offers, history, maxBuy }, { headers: { "Cache-Control": "no-store" } });
   }
   const view = searchParams.get("view");
   const where =

@@ -11,7 +11,11 @@ const asins = (await all("SELECT asin, brand FROM asin_listing WHERE status = 'A
 const out = [];
 const tally = {};
 for (const { asin, brand } of asins) {
-  const rows = await all("SELECT * FROM crawl_queue WHERE last_asin = ? ORDER BY price ASC", [asin]);
+  // 2026-09-27: 結び付き履歴（offer_asin_links・追記のみ）から探す。last_asin だけだと上書き・未記録で見失う
+  const rows = await all(
+    `SELECT q.*, COALESCE(k.match_status, q.last_match_status) AS last_match_status FROM crawl_queue q
+     JOIN (SELECT offer_key, MAX(CASE WHEN match_status IN ('JAN_VERIFIED','MODEL_VERIFIED') THEN match_status END) AS match_status FROM offer_asin_links WHERE asin = ? AND relation IN ('matched','economics','legacy') GROUP BY offer_key) k
+       ON k.offer_key = q.offer_key ORDER BY q.price ASC`, [asin]);
   const rec = { asin, brand, name: "", step: "", result: "", detail: "" };
   const stop = (step, result, detail = "") => { Object.assign(rec, { step, result, detail }); tally[`${step}:${result}`] = (tally[`${step}:${result}`] || 0) + 1; };
   if (!rows.length) { stop("①商品一致", "確認できず", "この商品に対応する仕入れ候補の記録が無い（照合元が消えた）"); out.push(rec); continue; }

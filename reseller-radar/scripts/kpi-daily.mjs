@@ -35,6 +35,13 @@ console.log(`【候補の失効】当日失効 ${rp.candidatesExpired}件・失�
 console.log(`【別集計（利益商品ではない）】新規の条件付き候補 ${rp.newConditional}件 / 新規の要確認 ${rp.newManualReview}件`);
 const ku = await get("SELECT * FROM keepa_usage_daily WHERE day = ?", [today]);
 if (ku) console.log(`【Keepa ${today}】実消費 ${ku.tokens_consumed} / 呼び出し ${ku.calls} / キャッシュ命中 ${ku.cache_hits} / 残量(最新) ${ku.tokens_left_last ?? "-"} / 残量(最低) ${ku.tokens_left_min ?? "-"} / 補充待ち ${ku.wait_minutes ?? 0}分`);
+const mm = JSON.parse(cur.method_metrics_json || "{}");
+console.log("【探索方法の比較（7日間・同じKeepa消費で比べるため100トークンあたりを併記）】方法|処理|Keepa|照合できた|正確な一致率%|出品可能率%|費用確認待ち|主指標|100トークンあたり(正確な一致/出品可能/費用確認待ち/主指標)|1回限り/継続の候補");
+for (const m of Object.values(mm)) {
+  const p = m.per100Tokens || {};
+  console.log(`${m.method}|${m.processed}|${m.keepaTokens}|${m.matched}|${m.accurateMatchRate ?? "-"}|${m.listableRate ?? "-"}|${m.costWaiting}|${m.primary}|${p.accurate ?? "-"}/${p.listable ?? "-"}/${p.costWaiting ?? "-"}/${p.primary ?? "-"}|${m.oneOffCandidates}/${m.recurringCandidates}`);
+}
+if (mm.REVERSE && mm.REVERSE.entrance) console.log(`【逆引きの入口】${JSON.stringify(mm.REVERSE.entrance)}`);
 console.log("【配分クラス別（実件数）】クラス|処理|割合%|うち穴埋め|Keepa消費|主指標の商品|条件付き|要確認|主指標/100トークン（初期配分は目標で強制しない。特価の実績はSALE_OKの行だけ）");
 for (const m of JSON.parse(cur.alloc_metrics_json || "[]")) {
   console.log(`${m.cls}|${m.processed}|${m.share ?? "-"}|${m.asFill ?? 0}|${m.tokens}|${m.primary}|${m.conditional}|${m.manual}|${m.primaryPer100Tokens ?? "-"}`);

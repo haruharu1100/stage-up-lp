@@ -72,7 +72,8 @@ export const DEFAULT_SHARES = { SALE_OK: 60, APPLY: 20, EXPLORE: 20 };
 export function slotPattern(shares = DEFAULT_SHARES) {
   const out = [];
   const total = Object.values(shares).reduce((a, b) => a + b, 0) || 100;
-  for (const [k, v] of Object.entries(shares)) for (let i = 0; i < Math.round((v / total) * 10); i++) out.push(k);
+  const SLOTS = Object.keys(shares).length > 3 ? 20 : 10;
+  for (const [k, v] of Object.entries(shares)) for (let i = 0; i < Math.round((v / total) * SLOTS); i++) out.push(k);
   // 交互に並べる（A,A,B,A,C,A,A,B,A,C 型）
   const order = [];
   const pools = Object.fromEntries(Object.keys(shares).map((k) => [k, out.filter((x) => x === k).length]));
@@ -87,7 +88,8 @@ export function slotPattern(shares = DEFAULT_SHARES) {
   return order;
 }
 export const FALLBACK = {
-  SALE_OK: ["SALE_OK", "OK_NORMAL", "EXPLORE", "APPLY", "BLOCKED"],
-  APPLY: ["APPLY", "EXPLORE", "SALE_OK", "OK_NORMAL", "BLOCKED"],
-  EXPLORE: ["EXPLORE", "SALE_OK", "OK_NORMAL", "APPLY", "BLOCKED"],
+  REVERSE: ["REVERSE", "SALE_OK", "OK_NORMAL", "EXPLORE", "APPLY", "BLOCKED"],
+  SALE_OK: ["SALE_OK", "OK_NORMAL", "EXPLORE", "APPLY", "REVERSE", "BLOCKED"],
+  APPLY: ["APPLY", "EXPLORE", "SALE_OK", "OK_NORMAL", "REVERSE", "BLOCKED"],
+  EXPLORE: ["EXPLORE", "SALE_OK", "OK_NORMAL", "APPLY", "REVERSE", "BLOCKED"],
 };

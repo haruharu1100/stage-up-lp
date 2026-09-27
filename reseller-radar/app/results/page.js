@@ -164,7 +164,18 @@ function Detail({ id, onReverified }) {
               </td></tr>
             </tbody>
           </table>
-          <div style={{ fontSize: 12, color: "#55617a" }}>※ROIは安全側（未確認の費用をすべて仕入れに投じた現金に含める）で計算。</div>
+          <div style={{ fontWeight: 600, marginTop: 6 }}>費用別の許容上限（今の仕入れ値で）</div>
+          <table className="kv" style={{ borderCollapse: "collapse" }}>
+            <tbody>
+              {be.unknownItems.map((k) => (
+                <tr key={k}><th>{COST_LABEL[k] || k}</th><td>{be.passesAtZero ? `${yen(be.maxUnknownTotal)} まで（他の未確認費用が0円の場合。複数あるときは合計でこの額まで）` : "余地なし"}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          {data.maxBuy && data.maxBuy.value != null && (
+            <div style={{ marginTop: 4 }}>検討できる仕入れ値の上限（未確認費用0円の場合）: <b>{yen(data.maxBuy.value)}</b>（Amazon {yen(data.maxBuy.salePrice)}・手数料込み・{jst(String(data.maxBuy.observedAt).replace(" ", "T") + "Z")} 時点）</div>
+          )}
+          <div style={{ fontSize: 12, color: "#55617a" }}>※未確認の費用は0円を実費として扱っていません（実額が入るまで条件付き）。ROIは安全側（未確認の費用をすべて仕入れに投じた現金に含める）で計算。</div>
         </>
       )}
       <div style={{ fontWeight: 600, marginTop: 8 }}>同じ商品の店舗オファー（{data.offers.length}件）</div>

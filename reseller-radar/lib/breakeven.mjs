@@ -8,7 +8,7 @@
 //  ・この値は判定を「再確認済み」に上げる根拠には使わない（条件付き候補のまま表示）。
 // =====================================================================
 
-import { PROFIT_CONFIG } from "./profit.mjs";
+import { PROFIT_CONFIG, calculateProfit } from "./profit.mjs";
 
 const floor = (n) => Math.floor(n);
 
@@ -59,3 +59,27 @@ export function packageDims(product) {
     weightG: g > 0 ? g : null,
   };
 }
+
+// 未確認費用0円のときに全ゲート（利益額・率・ROI・価格-10%・手数料+500円）を満たす最大の仕入れ値
+//   costsExBuy = 仕入値・仕入送料を除く費用（販売手数料＋FBA手数料）。販売手数料率 refRate があれば-10%試験に使う
+export function maxBuyPrice(salePrice, costsExBuy, { refRate = null, cfg = PROFIT_CONFIG } = {}) {
+  const S = Number(salePrice), C = Number(costsExBuy);
+  if (!(S > 0) || !Number.isFinite(C)) return null;
+  const rate = refRate != null ? refRate : 0.1;
+  const referral = Math.round(S * rate);
+  const fba = Math.max(0, C - referral);
+  const passes = (b) => {
+    const p = calculateProfit({ salePrice: S, buyPrice: b, referralFee: referral, fbaFee: fba, supplierShipping: 0 }, cfg);
+    const drop10 = p.stress.priceDrops.find((d) => Math.abs(d.drop - 0.1) < 1e-9);
+    const fee500 = p.stress.feeIncreases.find((f) => f.increase === 500);
+    return p.grossProfit >= cfg.minProfitAmount && p.profitRate >= cfg.minProfitRate && (p.roi == null || p.roi >= cfg.minRoi) && (!drop10 || drop10.profitable) && (!fee500 || fee500.profitable);
+  };
+  if (!passes(0)) return 0;
+  let lo = 0, hi = Math.floor(S);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (passes(mid)) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
