@@ -36,8 +36,19 @@ for (const [m, g] of Object.entries(byMethod)) {
   const c = (cur[m] = { distinctMatched: g.size, purchasableNow: 0, notPurchasable: 0, recheckFailed: 0, listableNow: 0, underCapNow: 0, totalBuyUnderCap: 0, costWaiting: 0, primary: 0 });
   for (const [asin, { r, it }] of g) {
     let re = { item: null };
-    if (r.route !== "WHOLESALE") { re = await refetchOffer(r, it).catch((e) => ({ item: null, reason: e.message })); await new Promise((s) => setTimeout(s, 1100)); }
-    if (!re.item) { if (re.soldOut) c.notPurchasable++; else c.recheckFailed++; continue; }
+    if (r.route !== "WHOLESALE") {
+      // 巡回も同じ公式APIを使うため、上限（1回/秒）に当たったら少し待って最大2回やり直す
+      for (let k = 0; k < 3; k++) {
+        re = await refetchOffer(r, it).catch((e) => ({ item: null, reason: e.message }));
+        await new Promise((s) => setTimeout(s, 1500));
+        if (re.item || re.soldOut || !/429|失敗|FAILED|HTTP/.test(String(re.reason || ""))) break;
+        await new Promise((s) => setTimeout(s, 4000));
+      }
+    }
+    if (!re.item) {
+      if (re.soldOut) c.notPurchasable++; else { c.recheckFailed++; const k = String(re.reason || "理由なし").slice(0, 40); (c.failReasons ||= {})[k] = (c.failReasons[k] || 0) + 1; }
+      continue;
+    }
     if (re.item.inStock === false) { c.notPurchasable++; continue; }
     c.purchasableNow++;
     const l = await listingFor(asin, null);
@@ -79,6 +90,8 @@ for (const m of ["FORWARD", "REVERSE", "WHOLESALE"]) {
   if (!c) { L.push(`| ${name[m]} | 0 | 0 | 0 | 0 | 0 | 0 | 0円 | 0 | 0 |`); continue; }
   L.push(`| ${name[m]} | ${c.distinctMatched} | ${c.purchasableNow} | ${c.notPurchasable} | ${c.recheckFailed} | ${c.listableNow} | ${c.underCapNow} | ${c.totalBuyUnderCap.toLocaleString()}円 | ${c.costWaiting} | ${c.primary} |`);
 }
+L.push("", "取り直し失敗の理由: " + Object.entries(cur).map(([m, c]) => `${name[m]} ${JSON.stringify(c.failReasons || {})}`).join("／"));
+L.push("※「買えない」は仕入れ先のAPIで売切れ・削除を確認したもの。Yahoo!は在庫ありの検索結果に同じ出品が出てこない場合も売切れの可能性として数える。");
 fs.writeFileSync(`docs/仕入れセンサー_比較スナップショット_${now.slice(0, 10).replace(/-/g, "")}.md`, L.join("\n") + "\n");
 console.log(L.join("\n"));
 process.exit(0);
