@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export const MIGRATIONS = [
   {
@@ -345,6 +345,34 @@ export const MIGRATIONS = [
       `INSERT OR IGNORE INTO settings (key, value) VALUES ('reverse_rules_v2_at', '2026-09-28 04:45:00')`,
     ],
     columns: [],
+  },
+  {
+    version: 11,
+    name: "2026-09-28 逆引きの延べ/重複除去・卸データの実列対応と仕入れ先ごとのAmazon販売可否",
+    sql: [
+      `CREATE TABLE IF NOT EXISTS reverse_entrance_log (
+        offer_key TEXT NOT NULL, target_asin TEXT NOT NULL, reason TEXT NOT NULL,
+        times INTEGER DEFAULT 1, first_at TEXT, last_at TEXT,
+        PRIMARY KEY (offer_key, target_asin, reason)
+      )`,
+      // 仕入れ先ごとの Amazon 販売の可否（「ネット販売可」だけでは決めない。仕入れ先の回答などの根拠があるものだけ CONFIRMED）
+      `CREATE TABLE IF NOT EXISTS wholesale_supplier_terms (
+        source TEXT NOT NULL, supplier TEXT NOT NULL,
+        amazon_sale TEXT DEFAULT 'UNKNOWN',   -- CONFIRMED / NO / UNKNOWN
+        evidence TEXT, confirmed_at TEXT,
+        PRIMARY KEY (source, supplier)
+      )`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('ship_to_prefecture', '')`,
+    ],
+    columns: [
+      ["wholesale_items", "is_test", "INTEGER DEFAULT 0"],
+      ["wholesale_items", "price_observed_at", "TEXT"],
+      ["wholesale_items", "delivery_terms", "TEXT"],
+      ["wholesale_items", "discount_note", "TEXT"],
+      ["wholesale_items", "direct_send", "INTEGER"],
+      ["wholesale_items", "outlet", "INTEGER"],
+      ["wholesale_items", "amazon_sale", "TEXT"],
+    ],
   },
 ];
 

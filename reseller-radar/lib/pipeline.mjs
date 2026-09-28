@@ -420,7 +420,7 @@ export async function processQueueItem(row, ctx = {}) {
   if (!it.observedAt && row.last_seen_at) it.observedAt = new Date(Date.parse(String(row.last_seen_at).replace(" ", "T") + "Z")).toISOString();
   if (it.inStock === false) return { code: "SOLD_OUT" };
   // 商品そのものではない出品（修理・延長保証の加入料・工事など）は全経路でKeepaを使う前に外す（2026-09-28）
-  if (isServiceListing(it.name)) return { code: "SERVICE_LISTING", error: "商品ではない出品（修理・保証加入料・工事等）" };
+  if (isServiceListing(it)) return { code: "SERVICE_LISTING", error: `商品ではない出品（修理・保証加入料・工事等${it.genreId ? `・カテゴリ${it.genreId}${it.genreName ? " " + it.genreName : ""}` : ""}）` };
   if (it.condition === "used" || (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name))) return { code: "NOT_NEW" };
   // 状態が理由で「再確認済み利益候補」になり得ない商品は、Keepa（名前検索10トークン）を使う前に外す。
   const cond0 = conditionFlags(it.name);
@@ -538,6 +538,14 @@ export async function processQueueItem(row, ctx = {}) {
       gate.isDeal = 0;
       gate.reasons = [...(gate.reasons || []), `${row.route === "WHOLESALE" ? "卸データ" : "逆引き"}: 一致が確実でない（${info.matchStatus}・狙い${target || "-"}・照合${info.asin}）`];
     }
+  }
+  // 卸データ: 仕入れ先のAmazon販売可否・価格の取得時刻・送料と注文条件が確認できるまで「再確認済み」にしない
+  if (row.route === "WHOLESALE" && it.wholesale && gate.category === GATE_CATEGORY.VERIFIED_PROFIT) {
+    const miss = [];
+    if (it.wholesale.amazonSale !== "CONFIRMED") miss.push("仕入れ先のAmazon販売可否が未確認（ネット販売可だけでは決めない）");
+    if (!it.wholesale.priceObservedAt) miss.push("卸価格の取得時刻が不明");
+    if (!it.wholesale.shippingKnown || it.wholesale.deliveryTerms) miss.push("送料・注文条件が未確定");
+    if (miss.length) { gate.category = GATE_CATEGORY.CONDITIONAL; gate.isDeal = 0; gate.reasons = [...(gate.reasons || []), ...miss]; }
   }
   // 隔離から戻した安値オファー: 特価の可能性はあるが価格が不自然なので、再確認済みにはしない（要確認止まり）
   if (it.suspectCheap && (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL)) {

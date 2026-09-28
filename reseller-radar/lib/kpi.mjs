@@ -296,7 +296,7 @@ export async function computeMethodMetrics(day = todayJst(), { since = null } = 
 //   ①正確な一致（JAN/型番）→②仕入れ上限以下→③処理時点で購入可能（在庫あり）→④出品可能（ASIN単位）→⑤費用確認済み→⑥主指標
 //   ⑤で必要費用が未入力の商品は「判定不能」として件数と理由（未入力の費用項目）を別に数える
 const MATCHED_RESULTS = (r) => /^SAVED_/.test(r) || r === "EXCLUDED" || r === "NO_MARKET_ACTIVITY" || /^HOLD/.test(r);
-export async function computeFunnel({ since = null, until = null, day = null } = {}) {
+export async function computeFunnel({ since = null, until = null, day = null, retro = true } = {}) {
   const rng = (c) => (since ? `${c} >= '${since}'${until ? ` AND ${c} < '${until}'` : ""}` : `date(${c}, '+9 hours') = '${day}'`);
   const where = rng("q.processed_at");
   const rows = await all(
@@ -316,7 +316,7 @@ export async function computeFunnel({ since = null, until = null, day = null } =
     o.keepaTokens += Number(r.tokens || 0);
     o.processed++;
     // 商品ではない出品（修理・保証加入料など）は、過去に照合されたものも①に数えない
-    if (isServiceListing(r.name)) { o.serviceExcluded = (o.serviceExcluded || 0) + 1; continue; }
+    if (retro && isServiceListing(r.name)) { o.serviceExcluded = (o.serviceExcluded || 0) + 1; continue; }
     if (!(MATCHED_RESULTS(r.result || "") && (r.ms === "JAN_VERIFIED" || r.ms === "MODEL_VERIFIED"))) continue;
     o.s1_accurate++;
     if (!(r.sale_price > 0) || r.costs_ex_buy == null) { o.s2_capUnknown++; continue; }

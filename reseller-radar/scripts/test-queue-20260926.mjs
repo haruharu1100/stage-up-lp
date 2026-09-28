@@ -289,3 +289,48 @@ test("サービス出品: 修理依頼・保証加入料は外し、メーカー
   assert.equal(isServiceListing("ダイソン V12 メーカー保証2年"), false);
   assert.equal(isServiceListing("自転車 パンク修理キット"), false);
 });
+
+test("NETSEAの実際の列名（公式資料）: セット毎数量・セット卸額（税込）・税率区分・品切れ・ネット販売可を正しく読む。割引は支払額に使わない", async () => {
+  const { csvObjects, mapHeaders, normalizeRow, taxRateOf, flag } = await import("../lib/wholesale.mjs");
+  const head = "ダイレクト商品ID,サプライヤーID,商品管理番号,商品URL,商品名,ショップ名,消費者向け商品説明文,消費者向け商品説明（サイズ・容量、規格）,JANコード,商品管理枝番号,内訳,参考価格種別,上代価格（税抜）,卸価格単価（税抜）,セット毎数量,セット卸額（税込）,セット卸額（税抜）,セット卸額（消費税）,税率区分,出荷条件,画像転載可,ネット販売可,ネットオークション可,消費者直送可,品切れ";
+  const row = "1000-1,1000,P1,https://www.netsea.jp/shop/1/@1,テスト鍋,テスト商店,説明,26cm,4901234567894,1,,M,3000,1500,6,9900,9000,900,標準,合計5000円以上で送料無料,○,○,×,○,×";
+  const rows = csvObjects(head + "\n" + row + "\n");
+  const { map, unmapped } = mapHeaders(Object.keys(rows[0]));
+  assert.equal(map.lotQty, "セット毎数量");
+  assert.equal(map.lotInclTax, "セット卸額（税込）");
+  assert.equal(map.netSale, "ネット販売可");
+  assert.equal(map.soldOut, "品切れ");
+  assert.equal(map.deliveryTerms, "出荷条件");
+  const w = normalizeRow(rows[0], map);
+  assert.equal(w.lotQty, 6);
+  assert.equal(w.landedUnitCost, 1650); // 9,900円 ÷ 6個（送料の列なし＝不明）
+  assert.equal(w.shippingKnown, 0);
+  assert.equal(w.inStock, true); // 品切れ=× → 在庫あり
+  assert.equal(w.netSaleAllowed, 1);
+  assert.equal(w.deliveryTerms, "合計5000円以上で送料無料");
+  assert.equal(w.priceObservedAt, null); // CSVに取得時刻は無い
+  assert.equal(taxRateOf("1"), 0.08);
+  assert.equal(taxRateOf("99"), 0);
+  assert.equal(flag("Y"), 1);
+  assert.equal(flag("N"), 0);
+  assert.equal(flag("?"), null);
+  // API形式（items.set）: 割引率があっても割引前の卸額で計算
+  const { flattenItems } = await import("../lib/netsea-api.mjs");
+  const api = flattenItems([{ product_name: "テスト鍋", product_url: "u", shop_name: "s", jan_code: "4901234567894", delivery_terms: "1個から", ship_fee_type: "Y", ship_fee: 880, deal_net_shop_flag: "Y", direct_send_flag: "N", discount_rate: 10, update_date: "2026-09-28", stamp_ids: "3",
+    set: [{ direct_item_id: "1000-1", jan_code: "4901234567894", price: 1500, set_num: 6, set_price: 9900, set_price_without_tax: 9000, consumption_tax_class: "0", sold_out_flag: "N" }] }]);
+  const m2 = mapHeaders(Object.keys(api[0])).map;
+  const w2 = normalizeRow(api[0], m2);
+  assert.equal(w2.landedUnitCost, Math.ceil((9900 + 880) / 6)); // 割引10%は使わない・個別送料880円を按分
+  assert.equal(w2.shippingKnown, 1);
+  assert.match(w2.discountNote, /割引率10%.*扱わず/);
+  assert.equal(w2.outlet, 1); // スタンプ3=アウトレット
+  assert.equal(w2.priceObservedAt, "2026-09-28");
+});
+
+test("サービス出品の商品種別: Yahoo!の修理全般(47906)・楽天の保証加入料(550695)は外し、通常カテゴリの商品は外さない", async () => {
+  const { isServiceListing } = await import("../lib/service-listing.mjs");
+  assert.equal(isServiceListing({ name: "ダイソン V12 本体", source: "yahoo_api", genreId: "47906", genreName: "修理全般" }), true);
+  assert.equal(isServiceListing({ name: "ダイソン V12 本体", source: "rakuten_api", genreId: "550695" }), true);
+  assert.equal(isServiceListing({ name: "ダイソン V12 メーカー保証2年", source: "yahoo_api", genreId: "1234", genreName: "掃除機" }), false);
+  assert.equal(isServiceListing("自転車 パンク修理キット"), false);
+});

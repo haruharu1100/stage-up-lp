@@ -73,6 +73,7 @@ export function normalizeRakutenItem(raw) {
       : { status: "UNKNOWN", source: "楽天API postageFlag=1(送料別・金額不明)" },
     variantUnresolved: variantRange,
     pointRate: it.pointRate != null ? Number(it.pointRate) : null,
+    genreId: it.genreId != null ? String(it.genreId) : null, // 商品種別（サービス出品の判定に使う）
     condition: "new", // 楽天APIはフリマ・中古C2Cを含まない（公式資料）。状態語は商品名で別途判定
   };
 }
@@ -105,6 +106,8 @@ export function normalizeYahooItem(h) {
     variantUnresolved: false,
     condition: h.condition === "used" ? "used" : h.condition === "new" ? "new" : null,
     pointAmount: h.point && h.point.amount != null ? Number(h.point.amount) : null,
+    genreId: h.genreCategory && h.genreCategory.id != null ? String(h.genreCategory.id) : null,
+    genreName: h.genreCategory && h.genreCategory.name ? String(h.genreCategory.name) : null,
   };
 }
 

@@ -80,7 +80,7 @@ async function reverseTask(supplierId) {
   return t;
 }
 
-import { SERVICE_LISTING_RE } from "./service-listing.mjs";
+import { SERVICE_LISTING_RE, isServiceListing } from "./service-listing.mjs";
 export { SERVICE_LISTING_RE };
 import { extractPackCount } from "./match.mjs";
 // 仕入れ値が Amazon 価格に比べて不自然に安い（付属品・サービス・別商品の疑い）
@@ -101,7 +101,7 @@ export function offerMatchesTarget(item, target) {
 // 入口で外す理由（重複しない順に1つだけ付ける）。matched＝JAN/型番の入口一致を通った件数で、下の理由別の合計と一致する。
 export function entranceReason(it, t) {
   if (!offerMatchesTarget(it, t)) return "mismatch";
-  if (SERVICE_LISTING_RE.test(it.name || "")) return "service";
+  if (isServiceListing(it)) return "service";
   if (conditionFlags(it.name).length || it.condition === "used") return "condition";
   if (TARGET_NOT_DOMESTIC_RE.test(t.title || "")) return "targetNotDomestic";
   // 仕入れ側が並行輸入・海外版・バルク（対象は国内品）＝状態の違い
@@ -136,6 +136,12 @@ export async function runReverseSearch({ limit = 60, enqueue } = {}) {
       out.offers++;
       const why = entranceReason(it, t);
       out[why]++;
+      // 延べ件数と重複除去後の件数を分けて数えるため、オファー×理由ごとに記録（同じオファーの再発見は times を増やすだけ）
+      await run(
+        `INSERT INTO reverse_entrance_log (offer_key, target_asin, reason, times, first_at, last_at) VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))
+         ON CONFLICT(offer_key, target_asin, reason) DO UPDATE SET times = times + 1, last_at = datetime('now')`,
+        [it.offerKey, t.asin, why]
+      );
       if (why === "mismatch") continue;
       out.matched++;
       // 不自然な安値は捨てずに隔離（商品内容を確認してから照合へ戻す）
@@ -170,7 +176,7 @@ export async function reviewQuarantine({ enqueue, limit = 50 } = {}) {
     const t = await get("SELECT * FROM target_products WHERE asin = ?", [r.target_asin]);
     let status, reason;
     if (!t) { status = "REJECTED"; reason = "対象が見つからない"; }
-    else if (SERVICE_LISTING_RE.test(it.name || "") || conditionFlags(it.name).length) { status = "REJECTED"; reason = "サービス出品または状態の注意語"; }
+    else if (isServiceListing(it) || conditionFlags(it.name).length) { status = "REJECTED"; reason = "サービス出品または状態の注意語"; }
     else if (normJan(it.jan) && normJan(t.jan) && normJan(it.jan) === normJan(t.jan)) {
       status = "RELEASED"; reason = "JANが対象と一致（価格が不自然に安いので最終判定は要確認止まり）";
       const task = await reverseTask(it._taskSupplier === 3 ? 3 : 4);
