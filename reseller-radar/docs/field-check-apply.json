@@ -1,0 +1,1106 @@
+[
+ {
+  "id": 4199,
+  "asin": "B00O2NN2SS",
+  "jan": "4974550540490",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/hotaru/fhg30ed.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B00O2NN2SS",
+  "checkedAt": "2026-09-28T09:21:48.966Z",
+  "supplierName": "東芝　ネオスリムＺスクエア　ＦＨＧ３０ＥＤ　昼光色　30形　在庫処分セール品",
+  "amazonTitle": "東芝 高周波点灯専用形蛍光ランプ ネオスリムZ スクエア 30W 3波長形昼光色 FHG30ED",
+  "before": {
+   "buy": 850,
+   "amazon": 3980,
+   "profit": 2199
+  },
+  "supplierNow": {
+   "price": 850,
+   "shipping": {
+    "status": "UNKNOWN",
+    "source": "Yahoo API shipping.code=3(送料不明)"
+   },
+   "inStock": true,
+   "name": "東芝　ネオスリムＺスクエア　ＦＨＧ３０ＥＤ　昼光色　30形　在庫処分セール品",
+   "jan": "4974550540490"
+  },
+  "amazonNow": {
+   "sale": null,
+   "newOfferCount": null,
+   "amazonPresent": null,
+   "monthlySold": null,
+   "rankDrops30": null,
+   "packageQuantity": null,
+   "numberOfItems": null,
+   "model": null,
+   "color": null
+  },
+  "fees": null,
+  "listing": "APPROVAL_REQUIRED",
+  "profit": null,
+  "breakevenUnknownTotal": null,
+  "bindingRule": null,
+  "cap": null,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "蛍",
+    "price": 850,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/hotaru/fhg30ed.html"
+   }
+  ]
+ },
+ {
+  "id": 4200,
+  "asin": "B007164BWY",
+  "jan": "0088381067126",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/yamazaki-kinzoku/6963spk.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B007164BWY",
+  "checkedAt": "2026-09-28T09:21:55.830Z",
+  "supplierName": "在庫処分　マキタ　6963SPK　数量限定台数限定　超特価　ソフト　インパクトドライバー　コード式　静音　内装業",
+  "amazonTitle": "マキタ(Makita) 6963SPK ソフトインパクトドライバー ケース付",
+  "before": {
+   "buy": 24000,
+   "amazon": 42531,
+   "profit": 11509
+  },
+  "supplierNow": {
+   "price": 24000,
+   "shipping": {
+    "status": "KNOWN",
+    "amount": 0,
+    "source": "Yahoo API shipping.code=2(送料無料)"
+   },
+   "inStock": true,
+   "name": "在庫処分　マキタ　6963SPK　数量限定台数限定　超特価　ソフト　インパクトドライバー　コード式　静音　内装業",
+   "jan": "0088381067126"
+  },
+  "amazonNow": {
+   "sale": 42560,
+   "newOfferCount": 5,
+   "amazonPresent": false,
+   "monthlySold": null,
+   "rankDrops30": 3,
+   "packageQuantity": 1,
+   "numberOfItems": null,
+   "model": "6963SPK",
+   "color": null
+  },
+  "fees": {
+   "referral": 6554,
+   "fba": 472,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 11534,
+   "rate": 27.1,
+   "roi": 48.1,
+   "unknown": [
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 6899,
+  "bindingRule": "ROI15%以上",
+  "cap": 30912,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "ヒラキショウジ",
+    "price": 55300,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/gekitaitai/makita-6963spk.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "e-toolヤフー店",
+    "price": 43390,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/e-tool-aaa/0088381067126.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "e-toolショッピング",
+    "price": 43390,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/e-tool-shopping/0088381067126.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "高橋本社Yahoo!店",
+    "price": 45105,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/takahashihonsha/000000597.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "DIY FACTORY ONLINE SHOP",
+    "price": 44999,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/diy-tool/m03-0330.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "家ファン! Yahoo!店",
+    "price": 47118,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/iefan/makita-0021.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "電材堂ヤフー店",
+    "price": 55264,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/dendenichiba/0088381067126.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "工具屋 まいど!",
+    "price": 94780,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/kg-maido/6963spk.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "買援隊ヤフー店",
+    "price": 55300,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/truetools/makita-6963spk.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "KanamonoYaSan KYS",
+    "price": 69804,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/kys/6963spk.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "DAISHIN工具箱",
+    "price": 60800,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/daishinshop/8-00002071.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "Total Homes",
+    "price": 45000,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/total-homes/000000597.html"
+   }
+  ]
+ },
+ {
+  "id": 4201,
+  "asin": "B0FL743S81",
+  "jan": "4537988348351",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/zozo/96256075.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B0FL743S81",
+  "checkedAt": "2026-09-28T09:22:06.750Z",
+  "supplierName": "トートバッグ 「PENDLETON × KiU LIMITED ITEM」ペンドルトン スクエアパデッドマルチパーパストートバッグ レディース メンズ",
+  "amazonTitle": "KiU キウ ペンドルトン_スクエアパデッドマルチパーパストートバッグ PENDLETON_SQUARE PADDED MULTI-PURPOSE TOTE BAG 防水 撥水 キルティング マザーズバッグ 大容量 ショルダー おしゃれ かわいい カジュアル アウトドア 秋冬 ハーディング オリーブ K484-577",
+  "before": {
+   "buy": 3410,
+   "amazon": 6820,
+   "profit": 1685
+  },
+  "supplierNow": {
+   "price": 3410,
+   "shipping": {
+    "status": "UNKNOWN",
+    "source": "Yahoo API shipping.code=1(送料不明)"
+   },
+   "inStock": true,
+   "name": "トートバッグ 「PENDLETON × KiU LIMITED ITEM」ペンドルトン スクエアパデッドマルチパーパストートバッグ レディース メンズ",
+   "jan": "4537988348351"
+  },
+  "amazonNow": {
+   "sale": 6820,
+   "newOfferCount": 2,
+   "amazonPresent": true,
+   "monthlySold": null,
+   "rankDrops30": 1,
+   "packageQuantity": 1,
+   "numberOfItems": 1,
+   "model": "K484-577",
+   "color": null
+  },
+  "fees": {
+   "referral": 1050,
+   "fba": 675,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 1685,
+   "rate": 24.7,
+   "roi": 49.4,
+   "unknown": [
+    "supplierShipping",
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 185,
+  "bindingRule": "利益1500円以上",
+  "cap": 3595,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "ZOZOTOWN Yahoo!店",
+    "price": 3410,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/zozo/96256075.html"
+   }
+  ]
+ },
+ {
+  "id": 4202,
+  "asin": "B0C5DNMJ7Z",
+  "jan": "4963507501103",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/sunrise-shoes/kv78562.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B0C5DNMJ7Z",
+  "checkedAt": "2026-09-28T09:22:13.950Z",
+  "supplierName": "セール ウォーキングシューズ メンズ メディカルウォーク WK M040 ブラック3E ひざにやさしい 予防 黒 健康",
+  "amazonTitle": "[アサヒ メディカルウォーク] 膝のトラブルを予防する アサヒメディカルウォークWK M040 メンズスニーカーシューズ ウォーキングカジュアルスニーカー 天然皮革 ブラック 26.0 cm 3E",
+  "before": {
+   "buy": 5940,
+   "amazon": 11391,
+   "profit": 3800
+  },
+  "supplierNow": {
+   "price": 5940,
+   "shipping": {
+    "status": "KNOWN",
+    "amount": 0,
+    "source": "Yahoo API shipping.code=2(送料無料)"
+   },
+   "inStock": true,
+   "name": "セール ウォーキングシューズ メンズ メディカルウォーク WK M040 ブラック3E ひざにやさしい 予防 黒 健康",
+   "jan": "4963507501103"
+  },
+  "amazonNow": {
+   "sale": 11391,
+   "newOfferCount": 2,
+   "amazonPresent": true,
+   "monthlySold": null,
+   "rankDrops30": 1,
+   "packageQuantity": 1,
+   "numberOfItems": null,
+   "model": "KV78562-",
+   "color": null
+  },
+  "fees": {
+   "referral": 1179,
+   "fba": 472,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 3800,
+   "rate": 33.4,
+   "roi": 64,
+   "unknown": [
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 2300,
+  "bindingRule": "利益1500円以上",
+  "cap": 8240,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "アサヒシューズ直営店",
+    "price": 5940,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/sunrise-shoes/kv78562.html"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "亀田屋本店",
+    "price": 9990,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/kamedaya/i29-s6365-6366/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "アサヒ メディカルウォーク メンズ スニーカー 疲れない ウォーキングシューズ 歩きやすい ワイズ3E ローカット レザ"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "ワールド靴店",
+    "price": 9990,
+    "ship": "不明",
+    "url": "https://item.rakuten.co.jp/world-kutu/i29-s6365-6366/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "アサヒ メディカルウォーク スニーカー 疲れない メンズ ウォーキングシューズ 歩きやすい ワイズ3E ローカット レザ"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "シューマートワールド",
+    "price": 9990,
+    "ship": "不明",
+    "url": "https://item.rakuten.co.jp/sworld/i29-s6365-6366/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "アサヒ メディカルウォーク スニーカー メンズ 疲れない ウォーキングシューズ 歩きやすい ワイズ3E ローカット レザ"
+   }
+  ]
+ },
+ {
+  "id": 4203,
+  "asin": "B0DTP5LBWJ",
+  "jan": "4549550349932",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/elecom/4549550349932.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B0DTP5LBWJ",
+  "checkedAt": "2026-09-28T09:22:20.425Z",
+  "supplierName": "エレコム Bluetooth イヤホン オープンイヤー型 ワイヤレス ヘッドホン Voiceモード搭載 完全ワイヤレス ホワイト  LBT-OWS01WH 在庫処分",
+  "amazonTitle": "エレコム オープンイヤー イヤホン Bluetooth 5.4 ワイヤレス ヘッドホン 耳を塞がない 耳掛け式 最大10時間再生 / 片耳9.8gの軽量設計 / タッチセンサー [人の声が聴き取りやすいVoiceモード搭載] スノーホワイト LBT-OWS01WH",
+  "before": {
+   "buy": 2618,
+   "amazon": 5431,
+   "profit": 1828
+  },
+  "supplierNow": {
+   "price": 2618,
+   "shipping": {
+    "status": "KNOWN",
+    "amount": 0,
+    "source": "Yahoo API shipping.code=2(送料無料)"
+   },
+   "inStock": true,
+   "name": "エレコム Bluetooth イヤホン オープンイヤー型 ワイヤレス ヘッドホン Voiceモード搭載 完全ワイヤレス ホワイト  LBT-OWS01WH 在庫処分",
+   "jan": "4549550349932"
+  },
+  "amazonNow": {
+   "sale": 5431,
+   "newOfferCount": 7,
+   "amazonPresent": false,
+   "monthlySold": null,
+   "rankDrops30": 2,
+   "packageQuantity": null,
+   "numberOfItems": 1,
+   "model": "LBT-OWS01WH",
+   "color": null
+  },
+  "fees": {
+   "referral": 565,
+   "fba": 420,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 1828,
+   "rate": 33.7,
+   "roi": 69.8,
+   "unknown": [
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 328,
+  "bindingRule": "利益1500円以上",
+  "cap": 2946,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "エレコムダイレクトショップ",
+    "price": 2618,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/elecom/4549550349932.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ECカレント",
+    "price": 3626,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/eccurrent/4549550349932.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "エクセラー",
+    "price": 4392,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/excellar/1100060252.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "Gikstore",
+    "price": 7600,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/gikstore/elc0215.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ヤマダデンキ Yahoo!店",
+    "price": 5979,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/yamada-denki/4418794018.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "エクセラープラス",
+    "price": 3792,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/excellar-plus/1100060252.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ベスト電器Yahoo!店",
+    "price": 5979,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/best-denki/4418794018.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "キムラヤテック ヤフー店",
+    "price": 5979,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/e-wellness/4418794018.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ワンズマートYahoo!ショッピング店",
+    "price": 3664,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/onesmart/4549550349932.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "特価COM",
+    "price": 3682,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/tokka/4549550349932.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "イーベスト",
+    "price": 4060,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/ebest/4549550349932.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "測定器・工具のイーデンキ",
+    "price": 9842,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/edenki/ed5970504.html"
+   }
+  ]
+ },
+ {
+  "id": 4205,
+  "asin": "B0HDNM431N",
+  "jan": "3168430393752",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/somurie/t-fal-493.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B0HDNM431N",
+  "checkedAt": "2026-09-28T09:22:28.634Z",
+  "supplierName": "ティファール T-fal インジニオ・ネオ IHパレット アミ セット4 L835S4 L834S4 送料無料 / 4点セット IH対応 ガス火対応 JGS",
+  "amazonTitle": "【オンライン限定】 ティファール 取っ手のとれる 鍋 フライパンセット 4点「インジニオ･ネオ IHパレット アミ」 ハニーベージュ L835S4",
+  "before": {
+   "buy": 6990,
+   "amazon": 12441,
+   "profit": 3063
+  },
+  "supplierNow": {
+   "price": 6990,
+   "shipping": {
+    "status": "KNOWN",
+    "amount": 0,
+    "source": "Yahoo API shipping.code=2(送料無料)"
+   },
+   "inStock": true,
+   "name": "ティファール T-fal インジニオ・ネオ IHパレット アミ セット4 L835S4 L834S4 送料無料 / 4点セット IH対応 ガス火対応 JGS",
+   "jan": "3168430393752"
+  },
+  "amazonNow": {
+   "sale": 12444,
+   "newOfferCount": 1,
+   "amazonPresent": true,
+   "monthlySold": null,
+   "rankDrops30": 14,
+   "packageQuantity": 1,
+   "numberOfItems": 1,
+   "model": "L835S4",
+   "color": null
+  },
+  "fees": {
+   "referral": 1916,
+   "fba": 472,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 3066,
+   "rate": 24.6,
+   "roi": 43.9,
+   "unknown": [
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 1566,
+  "bindingRule": "利益1500円以上",
+  "cap": 8556,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "ソムリエ@ギフト Yahoo!ショッピング店",
+    "price": 6990,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/somurie/t-fal-493.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "家具のソムリエ",
+    "price": 6990,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/patie/t-fal-493.html"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "ソムリエ@ギフト",
+    "price": 6990,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/bellevie-harima/t-fal-493/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "【T-fal公認ショップ】ティファール T-fal インジニオ・ネオ IHパレット アミ セット4 L835S4 L83"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "家具のソムリエ",
+    "price": 6990,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/sommelier/t-fal-493/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "【T-fal公認ショップ】ティファール T-fal インジニオ・ネオ IHパレット アミ セット4 L835S4 L83"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "コードシーギフトセレクション",
+    "price": 6990,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/patie/t-fal-493/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "ティファール T-fal インジニオ・ネオ IHパレット アミ セット4 L835S4 L834S4 送料無料 / 4点"
+   }
+  ]
+ },
+ {
+  "id": 4210,
+  "asin": "B00H93PQKU",
+  "jan": "4950344585847",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/rc-yumekukan/58584.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B00H93PQKU",
+  "checkedAt": "2026-09-28T09:22:36.224Z",
+  "supplierName": "タミヤ(TAMIYA)/58584/TT-02D 　ドリフトスペック　シャーシキット（未組立) ※セット内容は画像を確認の上、選択して下さい",
+  "amazonTitle": "タミヤ 1/10 電動RCカーシリーズ No.584 TT-02D ドリフトスペック シャーシキット 58584",
+  "before": {
+   "buy": 13380,
+   "amazon": 18181,
+   "profit": 2235
+  },
+  "supplierNow": {
+   "price": 13380,
+   "shipping": {
+    "status": "KNOWN",
+    "amount": 0,
+    "source": "Yahoo API shipping.code=2(送料無料)"
+   },
+   "inStock": true,
+   "name": "タミヤ(TAMIYA)/58584/TT-02D 　ドリフトスペック　シャーシキット（未組立) ※セット内容は画像を確認の上、選択して下さい",
+   "jan": "4950344585847"
+  },
+  "amazonNow": {
+   "sale": 18181,
+   "newOfferCount": 1,
+   "amazonPresent": false,
+   "monthlySold": null,
+   "rankDrops30": 2,
+   "packageQuantity": 1,
+   "numberOfItems": 1,
+   "model": "300058584",
+   "color": null
+  },
+  "fees": {
+   "referral": 1891,
+   "fba": 675,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 2235,
+   "rate": 12.3,
+   "roi": 16.7,
+   "unknown": [
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 198,
+  "bindingRule": "ROI15%以上",
+  "cap": 13584,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "ラジコン夢空間",
+    "price": 13380,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/rc-yumekukan/58584.html"
+   }
+  ]
+ },
+ {
+  "id": 4219,
+  "asin": "B0D86FVG5R",
+  "jan": "4521329362342",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/free-world/cardpack-p-037-10.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B0D86FVG5R",
+  "checkedAt": "2026-09-28T09:22:46.828Z",
+  "supplierName": "10パック ばら売り テラスタルフェスex  ポケモンカードゲーム スカーレット&amp;バイオレット ポケカ BOX ボックス",
+  "amazonTitle": "ポケモンカードゲーム スカーレット&バイオレット ハイクラスパック テラスタルフェスex BOX",
+  "before": {
+   "buy": 10490,
+   "amazon": 20425,
+   "profit": 7396
+  },
+  "supplierNow": {
+   "price": 10490,
+   "shipping": {
+    "status": "UNKNOWN",
+    "source": "Yahoo API shipping.code=3(送料不明)"
+   },
+   "inStock": true,
+   "name": "10パック ばら売り テラスタルフェスex  ポケモンカードゲーム スカーレット&amp;バイオレット ポケカ BOX ボックス",
+   "jan": "4521329362342"
+  },
+  "amazonNow": {
+   "sale": 20424,
+   "newOfferCount": 18,
+   "amazonPresent": false,
+   "monthlySold": 50,
+   "rankDrops30": 40,
+   "packageQuantity": 1,
+   "numberOfItems": null,
+   "model": "SV8A",
+   "color": null
+  },
+  "fees": {
+   "referral": 2124,
+   "fba": 415,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 7395,
+   "rate": 36.2,
+   "roi": 70.5,
+   "unknown": [
+    "supplierShipping",
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 5062,
+  "bindingRule": "ROI15%以上",
+  "cap": 15558,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "イーバリューYahoo!店",
+    "price": 19180,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/evalue-omochayasan/4521329362342.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "カウカウSTORE",
+    "price": 10490,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/free-world/cardpack-p-037-10.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "HRCO Yahoo!店",
+    "price": 19500,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/hrco/terastalfes.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "カウカウSTORE",
+    "price": 5570,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/free-world/cardpack-p-037.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "よつばストアECヤフー店",
+    "price": 20480,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/shop-light/b0d86fvg5r.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ノア商社Yahoo!店",
+    "price": 20000,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/noahshoping/4521329362342.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ホワイトモカ",
+    "price": 27500,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/whitemocha/4521329362342-wake.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "食品・雑貨の総合通販 DON-SHOP",
+    "price": 25800,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/don-store/4521329362342.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ホビーライフYahoo!店",
+    "price": 24980,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/hkksg/260812swky001.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "なんでもターフYahoo!店",
+    "price": 33000,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/nandemoturf/b0d86fvg5r.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "K&Y雑貨店",
+    "price": 34800,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/ky-zakkaten-y/0748-009765.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "モダンリヴ ホビー ヤフー店",
+    "price": 26480,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/modernrive/9npkm4002-00.html"
+   }
+  ]
+ },
+ {
+  "id": 4220,
+  "asin": "B0FDBKP6NY",
+  "jan": "4521329427300",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/otakara-machida/5120250610301.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B0FDBKP6NY",
+  "checkedAt": "2026-09-28T09:22:55.513Z",
+  "supplierName": "ポケモンカードゲーム スカーレット&amp;バイオレット 拡張パック デラックス ブラックボルト BOX",
+  "amazonTitle": "ポケモンカードゲーム スカーレット＆バイオレット 拡張パックデラックス ブラックボルト",
+  "before": {
+   "buy": 24000,
+   "amazon": 46511,
+   "profit": 17259
+  },
+  "supplierNow": {
+   "price": 24000,
+   "shipping": {
+    "status": "UNKNOWN",
+    "source": "Yahoo API shipping.code=1(送料不明)"
+   },
+   "inStock": true,
+   "name": "ポケモンカードゲーム スカーレット&amp;バイオレット 拡張パック デラックス ブラックボルト BOX",
+   "jan": "4521329427300"
+  },
+  "amazonNow": {
+   "sale": 46511,
+   "newOfferCount": 1,
+   "amazonPresent": false,
+   "monthlySold": null,
+   "rankDrops30": 2,
+   "packageQuantity": 1,
+   "numberOfItems": null,
+   "model": null,
+   "color": null
+  },
+  "fees": {
+   "referral": 4837,
+   "fba": 415,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 17259,
+   "rate": 37.1,
+   "roi": 71.9,
+   "unknown": [
+    "supplierShipping",
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 11877,
+  "bindingRule": "ROI15%以上",
+  "cap": 35892,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "お宝あっと町田Yahoo!ショップ",
+    "price": 24000,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/otakara-machida/5120250610301.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "ノア商社Yahoo!店",
+    "price": 26500,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/noahshoping/4521329427300.html"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "ノア商社 楽天市場店",
+    "price": 26500,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/noah-shopping/4521329427300/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "【新品】ポケモンカード S&V 拡張パックデラックス ブラックボルト BOX ※シュリンク付き"
+   }
+  ]
+ },
+ {
+  "id": 4221,
+  "asin": "B08SR3GW88",
+  "jan": "8710103963264",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/fukufukufuku/firippusu-dendouhaburasi-3292-7950-ji500-2852-35p.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B08SR3GW88",
+  "checkedAt": "2026-09-28T09:23:02.604Z",
+  "supplierName": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト",
+  "amazonTitle": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト",
+  "before": {
+   "buy": 8550,
+   "amazon": 12000,
+   "profit": 1782
+  },
+  "supplierNow": {
+   "price": 8550,
+   "shipping": {
+    "status": "KNOWN",
+    "amount": 0,
+    "source": "Yahoo API shipping.code=2(送料無料)"
+   },
+   "inStock": true,
+   "name": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト",
+   "jan": "8710103963264"
+  },
+  "amazonNow": {
+   "sale": 12000,
+   "newOfferCount": 6,
+   "amazonPresent": false,
+   "monthlySold": null,
+   "rankDrops30": 15,
+   "packageQuantity": 1,
+   "numberOfItems": 1,
+   "model": "HX6907/01",
+   "color": null
+  },
+  "fees": {
+   "referral": 1248,
+   "fba": 420,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 1782,
+   "rate": 14.9,
+   "roi": 20.8,
+   "unknown": [
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 282,
+  "bindingRule": "利益1500円以上",
+  "cap": 8832,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "福々福ストア",
+    "price": 8550,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/fukufukufuku/firippusu-dendouhaburasi-3292-7950-ji500-2852-35p.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "RELAXI",
+    "price": 14899,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/signallyjapan-y/b08sr3gw88.html"
+   },
+   {
+    "src": "Yahoo",
+    "shop": "七色ドラッグ",
+    "price": 14055,
+    "ship": 0,
+    "url": "https://store.shopping.yahoo.co.jp/seventh-color/d406280024cba99.html"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "GOZIGEN Shop楽天市場店",
+    "price": 14333,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/gozigen-shop/goe718f552d0/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト 送料無料"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "そら坊ストア",
+    "price": 25389,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/sorabostore/b08sr3gw88/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト 送料無料"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "Manesus楽天市場店",
+    "price": 14333,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/manesus/mfc22ff282a/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト 送料無料"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "SooTune",
+    "price": 14333,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/sootune/hinodc01d6f468/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト 送料無料"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "愛徳ストア",
+    "price": 14328,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/aitokushop/aibbb01c93f3/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "フィリップス 電動歯ブラシ ソニッケアー 紫外線除菌器 (充電機能付き) HX6907/01 ホワイト"
+   }
+  ]
+ },
+ {
+  "id": 4234,
+  "asin": "B081R28F8L",
+  "jan": "4974550617130",
+  "supplierUrl": "https://store.shopping.yahoo.co.jp/comfort-shoumei/ledd87042lwls-c.html",
+  "amazonUrl": "https://www.amazon.co.jp/dp/B081R28F8L",
+  "checkedAt": "2026-09-28T09:23:12.818Z",
+  "supplierName": "LEDD87042L(W)-LS 訳アリ 東芝ライテック 軒下用LEDダウンライト 高気密SB形 一体型 白熱灯器具60Wクラス φ150 電球色",
+  "amazonTitle": "東芝 照明器具 浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス 一体形 埋込穴Φ150 電球色 一般住宅用 防湿・防雨形 LEDD87042LWLS",
+  "before": {
+   "buy": 2200,
+   "amazon": 4886,
+   "profit": 1504
+  },
+  "supplierNow": {
+   "price": 2200,
+   "shipping": {
+    "status": "UNKNOWN",
+    "source": "Yahoo API shipping.code=3(送料不明)"
+   },
+   "inStock": true,
+   "name": "LEDD87042L(W)-LS 訳アリ 東芝ライテック 軒下用LEDダウンライト 高気密SB形 一体型 白熱灯器具60Wクラス φ150 電球色",
+   "jan": "4974550617130"
+  },
+  "amazonNow": {
+   "sale": 4886,
+   "newOfferCount": 3,
+   "amazonPresent": false,
+   "monthlySold": null,
+   "rankDrops30": 6,
+   "packageQuantity": null,
+   "numberOfItems": null,
+   "model": null,
+   "color": null
+  },
+  "fees": {
+   "referral": 752,
+   "fba": 430,
+   "source": "SP-API見積"
+  },
+  "listing": "APPROVAL_REQUIRED",
+  "profit": {
+   "gross": 1504,
+   "rate": 30.8,
+   "roi": 68.4,
+   "unknown": [
+    "supplierShipping",
+    "inboundShipping",
+    "packingCost",
+    "allowanceCost"
+   ]
+  },
+  "breakevenUnknownTotal": 4,
+  "bindingRule": "利益1500円以上",
+  "cap": 2204,
+  "otherSources": [
+   {
+    "src": "Yahoo",
+    "shop": "照明器具のCOMFORT",
+    "price": 2200,
+    "ship": "不明",
+    "url": "https://store.shopping.yahoo.co.jp/comfort-shoumei/ledd87042lwls-c.html"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "やすらぎマーケット",
+    "price": 7170,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/yasuragisss/ysg-0uumfl2bm3gklsgz/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "東芝 照明器具 浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス 一体形 埋込穴Φ150 電球色"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "Light Base",
+    "price": 5967,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/lightbase/lb787a86e67d/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "東芝 照明器具 浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス 一体形 埋込穴Φ150 電球色"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "KANADE STORE楽天市場店",
+    "price": 5911,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/kanedestore/ka70adc9dab9/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "東芝 照明器具 浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス 一体形 埋込穴Φ150 電球色"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "ゆうゆうマーケット",
+    "price": 7410,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/yuyudous/yym-3ufci922owlkoa04/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "東芝 照明器具 浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス 一体形 埋込穴Φ150 電球色"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "ここでまーと 楽天市場店",
+    "price": 6032,
+    "ship": 0,
+    "url": "https://item.rakuten.co.jp/kokodemart/20260515023214_190/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "東芝 LED照明器具 LED浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス LED一体形 埋込"
+   },
+   {
+    "src": "楽天(JAN検索・JAN表記なし)",
+    "shop": "Trend Item Shop",
+    "price": 6720,
+    "ship": "不明",
+    "url": "https://item.rakuten.co.jp/trenditemshop/b081r28f8l/?rafcid=wsc_i_is_37d12c25-5eb2-4092-99a4-70222d253ead",
+    "name": "東芝 LED照明器具 LED浴室灯/軒下用 LEDダウンライト 高気密SB形 白熱灯器具60Wクラス LED一体形 埋込"
+   }
+  ]
+ }
+]
