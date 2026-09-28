@@ -6,6 +6,7 @@
 // =====================================================================
 import { get, all, run } from "./db.js";
 import { maxBuyPrice } from "./breakeven.mjs";
+import { isServiceListing } from "./service-listing.mjs";
 
 const JST = "'+9 hours'";
 
@@ -300,7 +301,7 @@ export async function computeFunnel({ since = null, until = null, day = null } =
   const where = rng("q.processed_at");
   const rows = await all(
     `SELECT q.route, q.result, COALESCE(q.keepa_tokens,0) AS tokens, q.price, q.last_match_status AS ms,
-            json_extract(q.payload_json,'$.inStock') AS in_stock, json_extract(q.payload_json,'$.shipping.status') AS ship_st, json_extract(q.payload_json,'$.shipping.amount') AS ship_amt,
+            json_extract(q.payload_json,'$.inStock') AS in_stock, json_extract(q.payload_json,'$.name') AS name, json_extract(q.payload_json,'$.shipping.status') AS ship_st, json_extract(q.payload_json,'$.shipping.amount') AS ship_amt,
             e.sale_price, e.costs_ex_buy, l.status AS listing, f.display_category AS cat, f.unknown_costs, f.listing_status AS f_listing
      FROM crawl_queue q
      LEFT JOIN asin_economics e ON e.asin = q.last_asin
@@ -314,6 +315,8 @@ export async function computeFunnel({ since = null, until = null, day = null } =
     const o = (out[m] ||= { method: { REVERSE: "逆引き", WHOLESALE: "卸データ", FORWARD: "従来" }[m], keepaTokens: 0, processed: 0, s1_accurate: 0, s2_underCap: 0, s2_capUnknown: 0, s3_purchasable: 0, s4_listable: 0, s5_costConfirmed: 0, s5_undeterminable: 0, s5_reasons: {}, s6_primary: 0 });
     o.keepaTokens += Number(r.tokens || 0);
     o.processed++;
+    // 商品ではない出品（修理・保証加入料など）は、過去に照合されたものも①に数えない
+    if (isServiceListing(r.name)) { o.serviceExcluded = (o.serviceExcluded || 0) + 1; continue; }
     if (!(MATCHED_RESULTS(r.result || "") && (r.ms === "JAN_VERIFIED" || r.ms === "MODEL_VERIFIED"))) continue;
     o.s1_accurate++;
     if (!(r.sale_price > 0) || r.costs_ex_buy == null) { o.s2_capUnknown++; continue; }

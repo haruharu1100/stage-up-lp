@@ -7,6 +7,7 @@ const pf = (f) => {
   for (const o of Object.values(f || {})) {
     const p = o.per100Tokens || {};
     console.log(`${o.method}|${o.acquired ?? "-"}|${o.keepaTokens}|${o.processed}|${o.s1_accurate}|${o.s2_underCap}(${o.s2_capUnknown})|${o.s3_purchasable}|${o.s4_listable}|${o.s5_costConfirmed}(${o.s5_undeterminable})|${o.s6_primary}|${p.s1 ?? "-"}/${p.s2 ?? "-"}/${p.s3 ?? "-"}/${p.s4 ?? "-"}/${p.s5 ?? "-"}/${p.s6 ?? "-"}`);
+    if (o.serviceExcluded) console.log(`   ${o.method}: 商品ではない出品（修理・保証加入料等）として①から外した処理 ${o.serviceExcluded}件`);
     if (Object.keys(o.s5_reasons || {}).length) console.log(`   ⑤で止まった理由（判定不能を含む）: ${JSON.stringify(o.s5_reasons)}`);
   }
 };
