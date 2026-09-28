@@ -231,9 +231,23 @@ test("逆引き: 仕入れ値の上限は全ゲートの境目、入口はJAN一
 test("供給: 在庫処分・現品限りは1回限り、7日以上に3日観測か複数店舗なら継続、想定販売数は根拠つき推定", async () => {
   const { classifySupply, expectedMonthlySales } = await import("../lib/supply.mjs");
   assert.equal(classifySupply("【在庫処分】象印 炊飯器").type, "ONE_OFF");
-  assert.equal(classifySupply("象印 炊飯器", { days: 4, spanDays: 8 }).type, "RECURRING");
-  assert.equal(classifySupply("象印 炊飯器", { stores: 3 }).type, "RECURRING");
+  assert.equal(classifySupply("象印 炊飯器", { days: 4, spanDays: 8 }).type, "REAPPEARED");
+  assert.equal(classifySupply("象印 炊飯器", { stores: 3 }).type, "REAPPEARED");
+  assert.match(classifySupply("象印 炊飯器", { stores: 3 }).evidence, /証明ではない/);
   assert.equal(classifySupply("象印 炊飯器", { days: 1, spanDays: 0 }).type, "UNKNOWN");
   assert.equal(expectedMonthlySales(null, 3).value, null);
   assert.equal(expectedMonthlySales(100, 4).value, 20);
+  assert.match(expectedMonthlySales(100, 4).basis, /参考値.*使わない/);
+});
+
+test("逆引きの入口: 保証の加入料・不自然に安い・並行輸入の対象は外し、理由は重複なく1つ", async () => {
+  const { entranceReason } = await import("../lib/reverse-search.mjs");
+  const t = { jan: "5025155103418", model: "HD17 VLP", title: "Dyson ドライヤー HD17 VLP", sale_price: 26230, max_buy: 20034 };
+  assert.equal(entranceReason({ name: "まごころ長期修理保証(保証5年)［加入料］商品「HD17VLP」専用加入料", price: 2682, shipping: { status: "KNOWN", amount: 0 } }, t), "service");
+  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 2682, shipping: { status: "KNOWN", amount: 0 } }, t), "tooCheap");
+  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 19000, shipping: { status: "KNOWN", amount: 0 } }, t), "underCap");
+  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー メーカー保証2年", price: 19000, shipping: { status: "KNOWN", amount: 0 } }, t), "underCap"); // メーカー保証の表記だけでは外さない
+  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 25000 }, t), "overCap");
+  assert.equal(entranceReason({ name: "別の商品", jan: "4900000000000", price: 100 }, t), "mismatch");
+  assert.equal(entranceReason({ name: "WD30EURX 3TB", jan: "0801940111876", price: 16200 }, { jan: "0801940111876", title: "WD30EURX [並行輸入品]", sale_price: 59000, max_buy: 45802 }), "targetNotDomestic");
 });

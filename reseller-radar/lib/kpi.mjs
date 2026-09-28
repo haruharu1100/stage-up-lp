@@ -5,6 +5,7 @@
 //   取れない値は null（0で埋めない）。
 // =====================================================================
 import { get, all, run } from "./db.js";
+import { maxBuyPrice } from "./breakeven.mjs";
 
 const JST = "'+9 hours'";
 
@@ -89,6 +90,7 @@ export async function computeKpiForDay(day = todayJst()) {
 
   const route_metrics = await computeRouteMetrics(day);
   const method_metrics = await computeMethodMetrics(day);
+  method_metrics.funnel = await computeFunnel({ day });
   const alloc_metrics = await computeAllocMetrics(`date(processed_at, '+9 hours') = '${day}'`, `date(f.first_found_at, '+9 hours') = '${day}'`);
   const report = await dailyReport(day, { primary_kpi, keepa_tokens, queue_pending });
 
@@ -264,7 +266,7 @@ export async function computeMethodMetrics(day = todayJst(), { since = null } = 
             COUNT(DISTINCT CASE WHEN f.display_category='CONDITIONAL' THEN f.asin END) AS cost_waiting,
             COUNT(DISTINCT CASE WHEN f.display_category='VERIFIED_PROFIT' AND f.listing_status='ALLOWED' AND COALESCE(f.unknown_costs,'')='' THEN f.asin END) AS primary_items,
             COUNT(DISTINCT CASE WHEN f.supply_type='ONE_OFF' THEN f.asin END) AS one_off,
-            COUNT(DISTINCT CASE WHEN f.supply_type='RECURRING' THEN f.asin END) AS recurring
+            COUNT(DISTINCT CASE WHEN f.supply_type IN ('REAPPEARED','RECURRING') THEN f.asin END) AS reappeared
      FROM findings f WHERE f.expired_at IS NULL AND ${JSTd("f.first_found_at")} GROUP BY 1`
   );
   const rv = await all(`SELECT reason FROM source_fetch_log WHERE outcome = 'REVERSE_SEARCH' AND ${JSTd("fetched_at")}`);
@@ -281,10 +283,59 @@ export async function computeMethodMetrics(day = todayJst(), { since = null } = 
       accurateMatchRate: matched ? Math.round((Number(a.accurate || 0) / matched) * 1000) / 10 : null,
       listableRate: matched ? Math.round((Number(a.listable || 0) / matched) * 1000) / 10 : null,
       costWaiting: Number(b.cost_waiting || 0), primary: Number(b.primary_items || 0),
-      oneOffCandidates: Number(b.one_off || 0), recurringCandidates: Number(b.recurring || 0),
+      oneOffCandidates: Number(b.one_off || 0), reappearedCandidates: Number(b.reappeared || 0),
       per100Tokens: { accurate: per100(Number(a.accurate || 0)), listable: per100(Number(a.listable || 0)), costWaiting: per100(Number(b.cost_waiting || 0)), primary: per100(Number(b.primary_items || 0)) },
     };
   }
   entry.REVERSE.entrance = agg; // 逆引きの入口（検索した対象・見つかったオファー・上限以下・上限超え・不一致・状態で除外）
   return entry;
+}
+
+// 段階別の歩留まり（2026-09-28 本人指定・10/4比較用）: 従来と逆引きを同じKeepa消費量あたりに換算
+//   ①正確な一致（JAN/型番）→②仕入れ上限以下→③処理時点で購入可能（在庫あり）→④出品可能（ASIN単位）→⑤費用確認済み→⑥主指標
+//   ⑤で必要費用が未入力の商品は「判定不能」として件数と理由（未入力の費用項目）を別に数える
+const MATCHED_RESULTS = (r) => /^SAVED_/.test(r) || r === "EXCLUDED" || r === "NO_MARKET_ACTIVITY" || /^HOLD/.test(r);
+export async function computeFunnel({ since = null, day = null } = {}) {
+  const where = since ? `q.processed_at >= '${since}'` : `date(q.processed_at, '+9 hours') = '${day}'`;
+  const rows = await all(
+    `SELECT q.route, q.result, COALESCE(q.keepa_tokens,0) AS tokens, q.price, q.last_match_status AS ms,
+            json_extract(q.payload_json,'$.inStock') AS in_stock, json_extract(q.payload_json,'$.shipping.status') AS ship_st, json_extract(q.payload_json,'$.shipping.amount') AS ship_amt,
+            e.sale_price, e.costs_ex_buy, l.status AS listing, f.display_category AS cat, f.unknown_costs, f.listing_status AS f_listing
+     FROM crawl_queue q
+     LEFT JOIN asin_economics e ON e.asin = q.last_asin
+     LEFT JOIN asin_listing l ON l.asin = q.last_asin
+     LEFT JOIN findings f ON f.offer_key = q.offer_key AND f.asin = q.last_asin
+     WHERE q.status IN ('done','failed') AND q.result IS NOT NULL AND ${where}`
+  );
+  const out = {};
+  for (const r of rows) {
+    const m = r.route === "REVERSE" ? "REVERSE" : "FORWARD";
+    const o = (out[m] ||= { method: m === "REVERSE" ? "逆引き" : "従来", keepaTokens: 0, processed: 0, s1_accurate: 0, s2_underCap: 0, s2_capUnknown: 0, s3_purchasable: 0, s4_listable: 0, s5_costConfirmed: 0, s5_undeterminable: 0, s5_reasons: {}, s6_primary: 0 });
+    o.keepaTokens += Number(r.tokens || 0);
+    o.processed++;
+    if (!(MATCHED_RESULTS(r.result || "") && (r.ms === "JAN_VERIFIED" || r.ms === "MODEL_VERIFIED"))) continue;
+    o.s1_accurate++;
+    if (!(r.sale_price > 0) || r.costs_ex_buy == null) { o.s2_capUnknown++; continue; }
+    const cap = maxBuyPrice(r.sale_price, r.costs_ex_buy);
+    const ship = r.ship_st === "KNOWN" ? Number(r.ship_amt) || 0 : 0;
+    if (Number(r.price) + ship > cap) continue;
+    o.s2_underCap++;
+    if (r.result === "SOLD_OUT" || r.in_stock === 0 || r.in_stock === false) continue;
+    o.s3_purchasable++;
+    if (r.listing !== "ALLOWED") continue;
+    o.s4_listable++;
+    if (!r.cat) { o.s5_reasons[`候補にならず（${r.result}）`] = (o.s5_reasons[`候補にならず（${r.result}）`] || 0) + 1; continue; }
+    if (r.unknown_costs) {
+      o.s5_undeterminable++;
+      for (const k of String(r.unknown_costs).split(",").filter(Boolean)) o.s5_reasons[`未入力: ${k}`] = (o.s5_reasons[`未入力: ${k}`] || 0) + 1;
+      continue;
+    }
+    o.s5_costConfirmed++;
+    if (r.cat === "VERIFIED_PROFIT" && r.f_listing === "ALLOWED") o.s6_primary++;
+  }
+  for (const o of Object.values(out)) {
+    const per = (n) => (o.keepaTokens ? Math.round((n / o.keepaTokens) * 10000) / 100 : null);
+    o.per100Tokens = { s1: per(o.s1_accurate), s2: per(o.s2_underCap), s3: per(o.s3_purchasable), s4: per(o.s4_listable), s5: per(o.s5_costConfirmed), s6: per(o.s6_primary) };
+  }
+  return out;
 }

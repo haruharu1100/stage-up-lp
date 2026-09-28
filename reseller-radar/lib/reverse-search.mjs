@@ -80,6 +80,14 @@ async function reverseTask(supplierId) {
   return t;
 }
 
+// 商品そのものではない出品（延長保証の加入料・設置/工事・リサイクル・下取り・オプション等）
+//   2026-09-28 実例: 楽天の型番検索で「まごころ長期修理保証…専用加入料」が型番一致で入口を通っていた
+export const SERVICE_LISTING_RE = /長期修理保証|延長保証|修理保証|保証[^。]{0,10}加入|加入料|専用加入|設置工事|取付工事|工事費|リサイクル料|下取り|引取り|回収料|サービス料|本体別売|本体なし|本体は含まれ/;
+// 仕入れ値が Amazon 価格に比べて不自然に安い（付属品・サービス・別商品の疑い）
+export const MIN_BUY_RATIO = 0.2;
+// 対象（Amazon側）が並行輸入品・バルク品など、国内の新品と状態が違うもの
+export const TARGET_NOT_DOMESTIC_RE = /並行輸入|バルク|bulk|oem|海外版|輸入版/i;
+
 // 仕入れ先の商品が対象と同じか（入口のふるい）: JANが両方あれば一致必須。JANが無ければ型番が商品名に含まれること
 export function offerMatchesTarget(item, target) {
   const tj = normJan(target.jan), ij = normJan(item.jan);
@@ -90,8 +98,21 @@ export function offerMatchesTarget(item, target) {
 }
 
 // 対象を古い順に検索し、上限以下のオファーをキューへ。戻り値は件数の内訳
+// 入口で外す理由（重複しない順に1つだけ付ける）。matched＝JAN/型番の入口一致を通った件数で、下の理由別の合計と一致する。
+export function entranceReason(it, t) {
+  if (!offerMatchesTarget(it, t)) return "mismatch";
+  if (SERVICE_LISTING_RE.test(it.name || "")) return "service";
+  if (conditionFlags(it.name).length || it.condition === "used") return "condition";
+  if (TARGET_NOT_DOMESTIC_RE.test(t.title || "")) return "targetNotDomestic";
+  if (t.max_buy == null) return "noCap";
+  const ship = it.shipping && it.shipping.status === "KNOWN" ? Number(it.shipping.amount) || 0 : 0;
+  if (t.sale_price && Number(it.price) < Number(t.sale_price) * MIN_BUY_RATIO) return "tooCheap";
+  if (Number(it.price) + ship > t.max_buy) return "overCap";
+  return "underCap";
+}
+
 export async function runReverseSearch({ limit = 60, enqueue } = {}) {
-  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0 };
+  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0, service: 0, tooCheap: 0, targetNotDomestic: 0 };
   const targets = await all(
     `SELECT * FROM target_products WHERE listing_status = 'ALLOWED' AND (jan IS NOT NULL OR model IS NOT NULL)
      ORDER BY (last_searched_at IS NULL) DESC, last_searched_at ASC LIMIT ?`, [limit]);
@@ -108,13 +129,12 @@ export async function runReverseSearch({ limit = 60, enqueue } = {}) {
     let under = 0;
     for (const { it, task } of found) {
       out.offers++;
-      if (!offerMatchesTarget(it, t)) { out.mismatch++; continue; }
+      const why = entranceReason(it, t);
+      out[why]++;
+      if (why === "mismatch") continue;
       out.matched++;
-      if (conditionFlags(it.name).length || it.condition === "used") { out.condition++; continue; }
-      if (t.max_buy == null) { out.noCap++; continue; }
-      const ship = it.shipping && it.shipping.status === "KNOWN" ? Number(it.shipping.amount) || 0 : 0;
-      if (Number(it.price) + ship > t.max_buy) { out.overCap++; continue; }
-      out.underCap++; under++;
+      if (why !== "underCap") continue;
+      under++;
       it.reverseAsin = t.asin;
       await enqueue(task, it);
       await run(`UPDATE crawl_queue SET route = 'REVERSE', alloc_class = 'REVERSE', alloc_basis = 'ASIN', reverse_asin = ?, priority = COALESCE(priority,0) + 50 WHERE offer_key = ? AND status = 'pending'`, [t.asin, it.offerKey]);
