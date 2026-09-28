@@ -6,3 +6,6 @@ data
 scripts
 .env
 .env.*
+docs
+公開ログ.txt
+.git
