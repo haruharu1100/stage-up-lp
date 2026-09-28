@@ -80,9 +80,9 @@ async function reverseTask(supplierId) {
   return t;
 }
 
-// 商品そのものではない出品（延長保証の加入料・設置/工事・リサイクル・下取り・オプション等）
-//   2026-09-28 実例: 楽天の型番検索で「まごころ長期修理保証…専用加入料」が型番一致で入口を通っていた
-export const SERVICE_LISTING_RE = /長期修理保証|延長保証|修理保証|保証[^。]{0,10}加入|加入料|専用加入|設置工事|取付工事|工事費|リサイクル料|下取り|引取り|回収料|サービス料|本体別売|本体なし|本体は含まれ/;
+import { SERVICE_LISTING_RE } from "./service-listing.mjs";
+export { SERVICE_LISTING_RE };
+import { extractPackCount } from "./match.mjs";
 // 仕入れ値が Amazon 価格に比べて不自然に安い（付属品・サービス・別商品の疑い）
 export const MIN_BUY_RATIO = 0.2;
 // 対象（Amazon側）が並行輸入品・バルク品など、国内の新品と状態が違うもの
@@ -104,6 +104,11 @@ export function entranceReason(it, t) {
   if (SERVICE_LISTING_RE.test(it.name || "")) return "service";
   if (conditionFlags(it.name).length || it.condition === "used") return "condition";
   if (TARGET_NOT_DOMESTIC_RE.test(t.title || "")) return "targetNotDomestic";
+  // 仕入れ側が並行輸入・海外版・バルク（対象は国内品）＝状態の違い
+  if (TARGET_NOT_DOMESTIC_RE.test(it.name || "")) return "itemNotDomestic";
+  // 入数: 両方に数量表記があって違う
+  const ip = extractPackCount(it.name || ""), tp = extractPackCount(t.title || "");
+  if (ip && tp && ip !== tp) return "packMismatch";
   if (t.max_buy == null) return "noCap";
   const ship = it.shipping && it.shipping.status === "KNOWN" ? Number(it.shipping.amount) || 0 : 0;
   if (t.sale_price && Number(it.price) < Number(t.sale_price) * MIN_BUY_RATIO) return "tooCheap";
@@ -112,7 +117,7 @@ export function entranceReason(it, t) {
 }
 
 export async function runReverseSearch({ limit = 60, enqueue } = {}) {
-  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0, service: 0, tooCheap: 0, targetNotDomestic: 0 };
+  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0, service: 0, tooCheap: 0, targetNotDomestic: 0, itemNotDomestic: 0, packMismatch: 0, quarantined: 0 };
   const targets = await all(
     `SELECT * FROM target_products WHERE listing_status = 'ALLOWED' AND (jan IS NOT NULL OR model IS NOT NULL)
      ORDER BY (last_searched_at IS NULL) DESC, last_searched_at ASC LIMIT ?`, [limit]);
@@ -133,6 +138,16 @@ export async function runReverseSearch({ limit = 60, enqueue } = {}) {
       out[why]++;
       if (why === "mismatch") continue;
       out.matched++;
+      // 不自然な安値は捨てずに隔離（商品内容を確認してから照合へ戻す）
+      if (why === "tooCheap") {
+        await run(
+          `INSERT INTO reverse_quarantine (offer_key, target_asin, payload_json, price, sale_price, status, reason) VALUES (?, ?, ?, ?, ?, 'HELD', ?)
+           ON CONFLICT(offer_key) DO UPDATE SET payload_json = excluded.payload_json, price = excluded.price, sale_price = excluded.sale_price`,
+          [it.offerKey, t.asin, JSON.stringify({ ...it, reverseAsin: t.asin, _taskSupplier: task.supplier_id }), it.price, t.sale_price, `Amazon価格の${Math.round((it.price / t.sale_price) * 100)}%`]
+        );
+        out.quarantined++;
+        continue;
+      }
       if (why !== "underCap") continue;
       under++;
       it.reverseAsin = t.asin;
@@ -141,6 +156,30 @@ export async function runReverseSearch({ limit = 60, enqueue } = {}) {
       out.enqueued++;
     }
     await run(`UPDATE target_products SET searches = searches + 1, offers_found = offers_found + ?, offers_under_cap = offers_under_cap + ?, last_searched_at = datetime('now') WHERE asin = ?`, [found.length, under, t.asin]);
+  }
+  return out;
+}
+
+// 隔離した安値オファーの確認: JANが対象と一致し、サービス出品でなく、状態の注意語も無いものだけ照合へ戻す（価格が不自然として最終判定は要確認止まり）
+//   JANが無いものは人の確認待ち（NEEDS_HUMAN）。戻した件数・人待ち・却下を返す。
+export async function reviewQuarantine({ enqueue, limit = 50 } = {}) {
+  const rows = await all("SELECT * FROM reverse_quarantine WHERE status = 'HELD' ORDER BY created_at LIMIT ?", [limit]);
+  const out = { reviewed: rows.length, released: 0, needsHuman: 0, rejected: 0 };
+  for (const r of rows) {
+    const it = JSON.parse(r.payload_json || "{}");
+    const t = await get("SELECT * FROM target_products WHERE asin = ?", [r.target_asin]);
+    let status, reason;
+    if (!t) { status = "REJECTED"; reason = "対象が見つからない"; }
+    else if (SERVICE_LISTING_RE.test(it.name || "") || conditionFlags(it.name).length) { status = "REJECTED"; reason = "サービス出品または状態の注意語"; }
+    else if (normJan(it.jan) && normJan(t.jan) && normJan(it.jan) === normJan(t.jan)) {
+      status = "RELEASED"; reason = "JANが対象と一致（価格が不自然に安いので最終判定は要確認止まり）";
+      const task = await reverseTask(it._taskSupplier === 3 ? 3 : 4);
+      it.suspectCheap = true;
+      await enqueue(task, it);
+      await run(`UPDATE crawl_queue SET route = 'REVERSE', alloc_class = 'REVERSE', alloc_basis = 'ASIN', reverse_asin = ? WHERE offer_key = ? AND status = 'pending'`, [t.asin, it.offerKey]);
+    } else { status = "NEEDS_HUMAN"; reason = "JANが無く、型番だけでは安値の理由（特価か別商品か）を判断できない"; }
+    await run("UPDATE reverse_quarantine SET status = ?, reason = COALESCE(reason,'') || ' → ' || ?, reviewed_at = datetime('now') WHERE offer_key = ?", [status, reason, r.offer_key]);
+    out[status === "RELEASED" ? "released" : status === "NEEDS_HUMAN" ? "needsHuman" : "rejected"]++;
   }
   return out;
 }

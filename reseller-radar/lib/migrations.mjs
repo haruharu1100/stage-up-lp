@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export const MIGRATIONS = [
   {
@@ -312,6 +312,39 @@ export const MIGRATIONS = [
       ["kpi_daily", "method_metrics_json", "TEXT"],
       ["crawl_queue", "reverse_asin", "TEXT"],
     ],
+  },
+  {
+    version: 10,
+    name: "2026-09-28 逆引きの安値隔離・卸データ経路・比較の区切り",
+    sql: [
+      // 仕入れ値がAmazon価格の2割未満のオファーは捨てずに隔離し、商品内容を確認してから戻す
+      `CREATE TABLE IF NOT EXISTS reverse_quarantine (
+        offer_key TEXT PRIMARY KEY,
+        target_asin TEXT, payload_json TEXT, price INTEGER, sale_price INTEGER,
+        status TEXT DEFAULT 'HELD',       -- HELD（確認待ち）/ RELEASED（JAN一致で照合へ戻した）/ NEEDS_HUMAN（JANが無く人の確認が必要）/ REJECTED
+        reason TEXT, created_at TEXT DEFAULT (datetime('now')), reviewed_at TEXT
+      )`,
+      // 卸データ（NETSEA・マルモトネット・メーカー/卸のCSV/API）の商品
+      `CREATE TABLE IF NOT EXISTS wholesale_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT, supplier TEXT, sku TEXT, url TEXT,
+        jan TEXT, model TEXT, name TEXT,
+        unit_price_ex_tax INTEGER, unit_price_incl_tax INTEGER, tax_rate REAL,
+        lot_qty INTEGER, lot_price_incl_tax INTEGER, lot_shipping INTEGER,
+        landed_unit_cost INTEGER,         -- (ロット税込 + ロット送料) ÷ ロット数。送料不明なら送料を含まない値で shipping_known=0
+        shipping_known INTEGER,
+        stock_qty INTEGER, stock_status TEXT,
+        net_sale_allowed INTEGER,         -- 卸側の「ネット販売可否」（不明は NULL）
+        asin TEXT, asin_candidates TEXT, listing_status TEXT,
+        sale_price INTEGER, costs_ex_buy INTEGER, max_buy INTEGER,
+        status TEXT,                      -- QUEUED / OVER_CAP / NOT_ON_AMAZON / NOT_LISTABLE / NET_SALE_NG / NO_JAN / UNKNOWN_PRICE ...
+        reason TEXT, keepa_tokens INTEGER DEFAULT 0,
+        imported_at TEXT DEFAULT (datetime('now')), batch TEXT,
+        UNIQUE(source, supplier, sku)
+      )`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('reverse_rules_v2_at', '2026-09-28 04:45:00')`,
+    ],
+    columns: [],
   },
 ];
 

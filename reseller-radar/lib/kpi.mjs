@@ -295,8 +295,9 @@ export async function computeMethodMetrics(day = todayJst(), { since = null } = 
 //   ①正確な一致（JAN/型番）→②仕入れ上限以下→③処理時点で購入可能（在庫あり）→④出品可能（ASIN単位）→⑤費用確認済み→⑥主指標
 //   ⑤で必要費用が未入力の商品は「判定不能」として件数と理由（未入力の費用項目）を別に数える
 const MATCHED_RESULTS = (r) => /^SAVED_/.test(r) || r === "EXCLUDED" || r === "NO_MARKET_ACTIVITY" || /^HOLD/.test(r);
-export async function computeFunnel({ since = null, day = null } = {}) {
-  const where = since ? `q.processed_at >= '${since}'` : `date(q.processed_at, '+9 hours') = '${day}'`;
+export async function computeFunnel({ since = null, until = null, day = null } = {}) {
+  const rng = (c) => (since ? `${c} >= '${since}'${until ? ` AND ${c} < '${until}'` : ""}` : `date(${c}, '+9 hours') = '${day}'`);
+  const where = rng("q.processed_at");
   const rows = await all(
     `SELECT q.route, q.result, COALESCE(q.keepa_tokens,0) AS tokens, q.price, q.last_match_status AS ms,
             json_extract(q.payload_json,'$.inStock') AS in_stock, json_extract(q.payload_json,'$.shipping.status') AS ship_st, json_extract(q.payload_json,'$.shipping.amount') AS ship_amt,
@@ -309,8 +310,8 @@ export async function computeFunnel({ since = null, day = null } = {}) {
   );
   const out = {};
   for (const r of rows) {
-    const m = r.route === "REVERSE" ? "REVERSE" : "FORWARD";
-    const o = (out[m] ||= { method: m === "REVERSE" ? "逆引き" : "従来", keepaTokens: 0, processed: 0, s1_accurate: 0, s2_underCap: 0, s2_capUnknown: 0, s3_purchasable: 0, s4_listable: 0, s5_costConfirmed: 0, s5_undeterminable: 0, s5_reasons: {}, s6_primary: 0 });
+    const m = r.route === "REVERSE" ? "REVERSE" : r.route === "WHOLESALE" ? "WHOLESALE" : "FORWARD";
+    const o = (out[m] ||= { method: { REVERSE: "逆引き", WHOLESALE: "卸データ", FORWARD: "従来" }[m], keepaTokens: 0, processed: 0, s1_accurate: 0, s2_underCap: 0, s2_capUnknown: 0, s3_purchasable: 0, s4_listable: 0, s5_costConfirmed: 0, s5_undeterminable: 0, s5_reasons: {}, s6_primary: 0 });
     o.keepaTokens += Number(r.tokens || 0);
     o.processed++;
     if (!(MATCHED_RESULTS(r.result || "") && (r.ms === "JAN_VERIFIED" || r.ms === "MODEL_VERIFIED"))) continue;
@@ -333,6 +334,14 @@ export async function computeFunnel({ since = null, day = null } = {}) {
     o.s5_costConfirmed++;
     if (r.cat === "VERIFIED_PROFIT" && r.f_listing === "ALLOWED") o.s6_primary++;
   }
+  // 取得商品数（その期間に各経路が取ってきた件数）
+  for (const m of ["FORWARD", "REVERSE", "WHOLESALE"]) out[m] ||= { method: { REVERSE: "逆引き", WHOLESALE: "卸データ", FORWARD: "従来" }[m], keepaTokens: 0, processed: 0, s1_accurate: 0, s2_underCap: 0, s2_capUnknown: 0, s3_purchasable: 0, s4_listable: 0, s5_costConfirmed: 0, s5_undeterminable: 0, s5_reasons: {}, s6_primary: 0 };
+  const fw = await get(`SELECT COALESCE(SUM(items),0) AS n FROM source_fetch_log WHERE method IN ('api','html') AND ${rng("fetched_at")}`);
+  out.FORWARD.acquired = Number(fw?.n || 0);
+  const rv = await all(`SELECT reason FROM source_fetch_log WHERE outcome = 'REVERSE_SEARCH' AND ${rng("fetched_at")}`);
+  out.REVERSE.acquired = rv.reduce((a, x) => { try { return a + (JSON.parse(x.reason || "{}").offers || 0); } catch { return a; } }, 0);
+  const ws = await get(`SELECT COUNT(*) AS n FROM wholesale_items WHERE ${rng("imported_at")}`);
+  out.WHOLESALE.acquired = Number(ws?.n || 0);
   for (const o of Object.values(out)) {
     const per = (n) => (o.keepaTokens ? Math.round((n / o.keepaTokens) * 10000) / 100 : null);
     o.per100Tokens = { s1: per(o.s1_accurate), s2: per(o.s2_underCap), s3: per(o.s3_purchasable), s4: per(o.s4_listable), s5: per(o.s5_costConfirmed), s6: per(o.s6_primary) };

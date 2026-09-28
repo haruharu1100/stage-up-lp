@@ -23,6 +23,7 @@ import { getConfirmedFees } from "./spapi-fees.mjs";
 import { listingFor, classifyQueueItem, reclassifyPending } from "./listing-cache.mjs";
 import { slotPattern, FALLBACK, DEFAULT_SHARES } from "./brand.mjs";
 import { classifySupply, expectedMonthlySales } from "./supply.mjs";
+import { isServiceListing } from "./service-listing.mjs";
 
 // 商品(ASIN)と店舗オファーの結び付きを追記する（上書きしない）
 export async function linkOffer(offerKey, asin, relation, matchStatus = null) {
@@ -353,7 +354,7 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     supplier_observed_at: it.observedAt || new Date().toISOString(),
     amazon_observed_at: new Date().toISOString(),
     status_reason_code: gate.category,
-    purchasable_qty: null, // 購入可能数量は取得元から取れない（不明）
+    purchasable_qty: it.purchasableQty != null ? it.purchasableQty : null, // 取得元（卸データの在庫数など）で分かる場合だけ。楽天・Yahoo!は不明
     run_id: ctx.runId || null,
     route: ctx.route || null,
     supply_type: ctx.supply ? ctx.supply.type : null,
@@ -418,6 +419,8 @@ export async function processQueueItem(row, ctx = {}) {
   // ★2026-09-26: 仕入れ価格を確認した時刻は「取得した時刻（last_seen_at）」。処理した時刻にすると実際より新しく見える。
   if (!it.observedAt && row.last_seen_at) it.observedAt = new Date(Date.parse(String(row.last_seen_at).replace(" ", "T") + "Z")).toISOString();
   if (it.inStock === false) return { code: "SOLD_OUT" };
+  // 商品そのものではない出品（修理・延長保証の加入料・工事など）は全経路でKeepaを使う前に外す（2026-09-28）
+  if (isServiceListing(it.name)) return { code: "SERVICE_LISTING", error: "商品ではない出品（修理・保証加入料・工事等）" };
   if (it.condition === "used" || (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name))) return { code: "NOT_NEW" };
   // 状態が理由で「再確認済み利益候補」になり得ない商品は、Keepa（名前検索10トークン）を使う前に外す。
   const cond0 = conditionFlags(it.name);
@@ -527,14 +530,20 @@ export async function processQueueItem(row, ctx = {}) {
   const taskBrand = String(keywordFromTaskUrl(task.url, task.name) || "").split(/\s+/)[0] || null;
   const listing0 = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: !!ctx.skipEconomics });
   // 逆引き（出品可能なASINから仕入れ先を探した商品）は、JANか型番で確実に一致し、狙ったASINと同じものだけ候補にする
-  if (row.route === "REVERSE") {
+  if (row.route === "REVERSE" || row.route === "WHOLESALE") {
     const target = row.reverse_asin || it.reverseAsin || null;
     const sure = AUTO_ELIGIBLE.has(info.matchStatus) && (!target || info.asin === target);
     if (!sure) {
       gate.category = GATE_CATEGORY.EXCLUDED;
       gate.isDeal = 0;
-      gate.reasons = [...(gate.reasons || []), `逆引き: 一致が確実でない（${info.matchStatus}・狙い${target || "-"}・照合${info.asin}）`];
+      gate.reasons = [...(gate.reasons || []), `${row.route === "WHOLESALE" ? "卸データ" : "逆引き"}: 一致が確実でない（${info.matchStatus}・狙い${target || "-"}・照合${info.asin}）`];
     }
+  }
+  // 隔離から戻した安値オファー: 特価の可能性はあるが価格が不自然なので、再確認済みにはしない（要確認止まり）
+  if (it.suspectCheap && (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL)) {
+    gate.category = GATE_CATEGORY.MANUAL_REVIEW;
+    gate.isDeal = 0;
+    gate.reasons = [...(gate.reasons || []), "仕入れ値がAmazon価格に比べて不自然に安い（特価か別商品か、商品内容の確認が必要）"];
   }
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
@@ -600,7 +609,10 @@ async function pickOne(cls, excludeIds) {
 async function claimBatch(n) {
   const pattern = await allocPattern();
   const rows = [];
-  for (let i = 0; i < n; i++) {
+  // 卸データ経路（件数が少なく、仕入れ値の上限以下に絞り済み）は先に処理する
+  const ws = await all(`SELECT * FROM crawl_queue WHERE status = 'pending' AND route = 'WHOLESALE' ORDER BY enqueued_at LIMIT ?`, [n]);
+  for (const r of ws) { r._slot = "WHOLESALE"; rows.push(r); }
+  for (let i = rows.length; i < n; i++) {
     const slot = pattern[_claimCount++ % pattern.length];
     const r = await pickOne(slot, rows.map((x) => x.id));
     if (!r) break;
@@ -937,6 +949,7 @@ export async function runPipeline({ budget, fetchShare = 0.4, fetchOnlyOlderThan
     const rs = await import("./reverse-search.mjs");
     fetchSummary.reverseTargets = await rs.buildTargets();
     fetchSummary.reverse = await rs.runReverseSearch({ limit: REVERSE_PER_RUN, enqueue });
+    fetchSummary.reverse.quarantineReview = await rs.reviewQuarantine({ enqueue });
     await run("INSERT INTO source_fetch_log (task_id, supplier_id, method, outcome, reason, items, new_items) VALUES (NULL, NULL, 'reverse', 'REVERSE_SEARCH', ?, ?, ?)",
       [JSON.stringify(fetchSummary.reverse), fetchSummary.reverse.offers || 0, fetchSummary.reverse.enqueued || 0]);
   } catch (e) {

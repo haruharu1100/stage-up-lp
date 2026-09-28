@@ -244,10 +244,48 @@ test("逆引きの入口: 保証の加入料・不自然に安い・並行輸入
   const { entranceReason } = await import("../lib/reverse-search.mjs");
   const t = { jan: "5025155103418", model: "HD17 VLP", title: "Dyson ドライヤー HD17 VLP", sale_price: 26230, max_buy: 20034 };
   assert.equal(entranceReason({ name: "まごころ長期修理保証(保証5年)［加入料］商品「HD17VLP」専用加入料", price: 2682, shipping: { status: "KNOWN", amount: 0 } }, t), "service");
-  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 2682, shipping: { status: "KNOWN", amount: 0 } }, t), "tooCheap");
+  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 2682, shipping: { status: "KNOWN", amount: 0 } }, t), "tooCheap"); // 捨てずに隔離される
+  // 並行輸入は既存の状態チェック（condition）で先に外れる。どちらでも照合には回らない
+  assert.ok(["condition", "itemNotDomestic"].includes(entranceReason({ name: "Dyson HD17VLP ドライヤー 並行輸入品", price: 19000 }, t)));
+  assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー 2個セット", price: 19000 }, { ...t, title: "Dyson ドライヤー HD17 VLP 1個" }), "packMismatch");
   assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 19000, shipping: { status: "KNOWN", amount: 0 } }, t), "underCap");
   assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー メーカー保証2年", price: 19000, shipping: { status: "KNOWN", amount: 0 } }, t), "underCap"); // メーカー保証の表記だけでは外さない
   assert.equal(entranceReason({ name: "Dyson HD17VLP ドライヤー", price: 25000 }, t), "overCap");
   assert.equal(entranceReason({ name: "別の商品", jan: "4900000000000", price: 100 }, t), "mismatch");
   assert.equal(entranceReason({ name: "WD30EURX 3TB", jan: "0801940111876", price: 16200 }, { jan: "0801940111876", title: "WD30EURX [並行輸入品]", sale_price: 59000, max_buy: 45802 }), "targetNotDomestic");
+});
+
+test("卸データ: 列名の対応・ロット全体の税込額と送料から1個あたりの仕入れ値・ネット販売不可・分からない値は不明のまま", async () => {
+  const { csvObjects, mapHeaders, normalizeRow } = await import("../lib/wholesale.mjs");
+  const csv = "ダイレクト商品ID,商品名,JANコード,卸価格単価（税抜）,セット卸額（税込）,ロット数,ネット販売可否,在庫状況\nD1,テスト商品A,4901234567894,1000,6600,6,可,在庫あり\nD2,テスト商品B,4901234567895,500,,4,不可,在庫なし\nD3,テスト商品C,,800,,1,,\n";
+  const rows = csvObjects(csv);
+  const { map } = mapHeaders(Object.keys(rows[0]));
+  assert.equal(map.jan, "JANコード");
+  assert.equal(map.lotInclTax, "セット卸額（税込）");
+  const a = normalizeRow(rows[0], map);
+  assert.equal(a.lotInclTax, 6600);
+  assert.equal(a.landedUnitCost, 1100); // 6,600円 ÷ 6個（送料の列なし＝不明）
+  assert.equal(a.shippingKnown, 0);
+  assert.equal(a.netSaleAllowed, 1);
+  assert.equal(a.inStock, true);
+  assert.equal(a.stockQty, null); // 在庫数は不明のまま
+  const b = normalizeRow(rows[1], map);
+  assert.equal(b.lotInclTax, Math.round(500 * 4 * 1.1)); // 税抜単価×ロット×税
+  assert.equal(b.netSaleAllowed, 0);
+  assert.equal(b.inStock, false);
+  const c = normalizeRow(rows[2], map);
+  assert.equal(c.jan, null);
+  assert.equal(c.netSaleAllowed, null); // 記載なし＝不明
+  // 送料つき: (6,600 + 1,200) ÷ 6 = 1,300
+  const d = normalizeRow({ ...rows[0], "送料": "1200" }, mapHeaders([...Object.keys(rows[0]), "送料"]).map);
+  assert.equal(d.landedUnitCost, 1300);
+  assert.equal(d.shippingKnown, 1);
+});
+
+test("サービス出品: 修理依頼・保証加入料は外し、メーカー保証の表記やパンク修理キットは外さない", async () => {
+  const { isServiceListing } = await import("../lib/service-listing.mjs");
+  assert.equal(isServiceListing("【往復送料無料】ダイソン掃除機 修理 依頼 故障 修理料金 高い技術力 修理窓口"), true);
+  assert.equal(isServiceListing("まごころ長期修理保証(保証5年)［加入料］"), true);
+  assert.equal(isServiceListing("ダイソン V12 メーカー保証2年"), false);
+  assert.equal(isServiceListing("自転車 パンク修理キット"), false);
 });
