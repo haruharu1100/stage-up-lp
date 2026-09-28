@@ -196,10 +196,11 @@ export async function importWholesale(text, { source = "generic", supplier = "",
         for (const c of cands) {
           const l = await listingFor(c.asin, c.brand);
           sts.push(`${c.asin}:${l.status}`);
-          if (l.status === "ALLOWED") allowed.push(c);
+          // ★2026-09-28 本人方針: 出品申請が必要なASINも利益を調べる（出品不可・確認不能だけ外す）
+          if (l.status === "ALLOWED" || l.status === "APPROVAL_REQUIRED") allowed.push({ ...c, listing: l.status });
         }
         listing = sts.join(",");
-        if (!allowed.length) { status = "NOT_LISTABLE"; reason = `出品制限あり/不明（${cands.length}件のASIN）`; }
+        if (!allowed.length) { status = "NOT_LISTABLE"; reason = `出品不可または確認不能（${cands.length}件のASIN）`; }
         else if (allowed.length > 1) { status = "MULTI_ASIN"; reason = `同じJANに出品可能なASINが${allowed.length}件（どれに出すか人の確認が必要）`; asin = allowed.map((a) => a.asin).join(","); }
         else {
           asin = allowed[0].asin;

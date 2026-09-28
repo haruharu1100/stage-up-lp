@@ -6,7 +6,7 @@ import { maxBuyPrice } from "@/lib/breakeven.mjs";
 
 export const runtime = "nodejs";
 
-const ORDER = `CASE display_category WHEN 'VERIFIED_PROFIT' THEN 0 WHEN 'CONDITIONAL' THEN 1 WHEN 'MANUAL_REVIEW' THEN 2 ELSE 3 END`;
+const ORDER = `CASE display_category WHEN 'VERIFIED_PROFIT' THEN 0 WHEN 'CONDITIONAL' THEN 1 WHEN 'APPLY_CANDIDATE' THEN 2 WHEN 'MANUAL_REVIEW' THEN 3 ELSE 4 END`;
 
 // GET /api/findings            … 有効な候補（再確認済み・条件付き・要確認）。失効・除外は出さない。
 // GET /api/findings?view=expired … 失効した候補（理由つき・履歴確認用）
@@ -39,7 +39,7 @@ export async function GET(req) {
   const where =
     view === "expired"
       ? "display_category = 'EXPIRED'"
-      : "display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL";
+      : "display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW','APPLY_CANDIDATE') AND expired_at IS NULL";
   const rows = await all(
     `SELECT f.*, t.name AS task_name,
             (SELECT COUNT(*) FROM findings o WHERE o.asin = f.asin AND o.expired_at IS NULL AND o.display_category <> 'EXCLUDED') AS offer_count

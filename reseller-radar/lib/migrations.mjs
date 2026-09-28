@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export const MIGRATIONS = [
   {
@@ -372,6 +372,35 @@ export const MIGRATIONS = [
       ["wholesale_items", "direct_send", "INTEGER"],
       ["wholesale_items", "outlet", "INTEGER"],
       ["wholesale_items", "amazon_sale", "TEXT"],
+    ],
+  },
+  {
+    version: 12,
+    name: "2026-09-28 出品できない商品も含めた完全リサーチ（出品制限の前の判定・ブランドごとの申請条件）",
+    sql: [
+      // ブランドごとの出品許可の申請条件（セラーセントラルの申請画面で確認した内容。本人の出品アカウント=REMERCI）
+      `CREATE TABLE IF NOT EXISTS brand_requirements (
+        brand TEXT PRIMARY KEY,
+        account TEXT,                     -- 確認した出品アカウント（REMERCI）
+        status TEXT,                      -- APPROVAL_REQUIRED / NOT_ACCEPTING / ALLOWED
+        docs TEXT,                        -- 必要書類（画面の文言をそのまま）
+        min_units INTEGER,                -- 合計購入数の下限
+        invoice_window TEXT,              -- 書類の日付条件
+        asin_checked TEXT, checked_at TEXT, note TEXT
+      )`,
+      `INSERT OR REPLACE INTO brand_requirements (brand, account, status, docs, min_units, invoice_window, asin_checked, checked_at, note) VALUES
+        ('Panasonic', 'REMERCI', 'APPROVAL_REQUIRED',
+         'メーカーまたは販売業者が発行した納品書または領収書1通以上／出品用アカウント情報と一致する名前と住所／メーカーまたは販売業者の名前と住所／合計購入数30ユニット以上／価格情報は省略可／取引業者に連絡して検証する場合あり',
+         30, '2026/04/01以降（180日以内）', 'B00Y1U86HO', '2026-09-28 07:30:00',
+         '新品・中古・再生品・コレクター商品すべてブランド登録により出品許可が必要。申請フォームは開いただけで送信していない')`,
+      // 本人方針の切り替え時刻（変更前後を別集計にする。主指標は遡って書き換えない）
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('profit_first_at', datetime('now'))`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('alloc_mode', 'profit')`,
+    ],
+    columns: [
+      // 出品制限で落とす前の判定（出品できない商品も「許可さえあれば利益条件を満たすか」を残す）
+      ["findings", "pre_listing_category", "TEXT"],
+      ["target_products", "research_only", "INTEGER DEFAULT 0"], // 出品許可が必要な対象（調査のために逆引きする）
     ],
   },
 ];

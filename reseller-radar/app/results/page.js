@@ -24,12 +24,22 @@ const SECTIONS = [
   },
   {
     key: "CONDITIONAL",
-    title: "条件付き候補",
+    title: "費用確認待ち（条件付き候補）",
     lead:
       "数字は条件を満たしますが、必要な費用（仕入送料・納品送料・梱包費・返品/保管引当）や在庫に未確認が残っています。" +
       "表示の利益は「未確認の費用を0円とした上限」です。設定画面で費用の見積を入れるか、仕入れ前にご自身で確認してください。",
     color: "#9a6700",
     bg: "#fff8e5",
+    empty: "現在0件です。",
+  },
+  {
+    key: "APPLY_CANDIDATE",
+    title: "出品申請が必要（申請候補）",
+    lead:
+      "商品一致（JAN／型番）・現在の仕入れ価格と在庫を確認し、利益基準に届いた商品ですが、この出品アカウントでは出品申請（ブランドの許可）が必要です。" +
+      "今は出品できないため、利益確定でも購入推奨でもありません。申請に必要な書類は商品の申請画面で確認できます。",
+    color: "#6639ba",
+    bg: "#f3effc",
     empty: "現在0件です。",
   },
   {
@@ -111,7 +121,7 @@ function Detail({ id, onReverified }) {
           <tr><th>商品一致</th><td>{f.match_status || "—"}{f.attribute_conflicts ? `（注意: ${f.attribute_conflicts}）` : ""}</td></tr>
           <tr><th>状態の注意</th><td>{f.condition_flags || "なし"}</td></tr>
           <tr><th>出品できるか</th><td style={{ color: f.listing_status && f.listing_status !== "ALLOWED" ? "#b42318" : undefined }}>
-            {{ ALLOWED: "出品可能", APPROVAL_REQUIRED: "出品許可が必要", RESTRICTED: "出品できない", UNKNOWN: "確認できず" }[f.listing_status] || "未確認"}
+            {{ ALLOWED: "今すぐ出品可能", APPROVAL_REQUIRED: "出品申請が必要", RESTRICTED: "出品不可", UNKNOWN: "確認不能" }[f.listing_status] || "確認不能"}
             {f.listing_reasons ? `（${f.listing_reasons}）` : ""}{f.listing_checked_at ? ` 確認 ${jst(f.listing_checked_at)}` : ""}
           </td></tr>
           <tr><th>購入可能数量</th><td>{f.purchasable_qty ?? "不明（取得元から取れない）"}</td></tr>

@@ -9,7 +9,7 @@ const today = todayJst();
 const yesterday = todayJst(new Date(Date.now() - 24 * 3600 * 1000));
 
 const active = await all(
-  `SELECT id FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL ORDER BY id LIMIT 40`
+  `SELECT id FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW','APPLY_CANDIDATE') AND expired_at IS NULL ORDER BY id LIMIT 40`
 );
 const rvCount = {};
 for (const f of active) {
@@ -32,6 +32,16 @@ const rp = JSON.parse(cur.report_json);
 console.log(`【主指標 ${today}】再確認済み・出品可能・必要費用を反映済みの新規利益商品: ${rp.newVerifiedCandidates}件`);
 console.log(`【キュー】流入 ${rp.newInflow}件（うち初登場 ${rp.firstSeenInflow ?? "-"}件） − 処理 ${rp.processed}件 = 差 ${rp.inflowMinusProcessed >= 0 ? "+" : ""}${rp.inflowMinusProcessed}件 / 期限切れ（価格が24時間より古い） ${rp.queueStaled}件 / 残り ${rp.queueRemaining}件`);
 console.log(`【候補の失効】当日失効 ${rp.candidatesExpired}件・失効率 ${rp.candidateExpiryRate ?? "-"}% / 再確認で買える状態のまま ${rp.buyableRatio ?? "-"}%（再確認${rp.reverified}件・利益商品の数ではない）`);
+console.log(`【出品申請が必要な商品（商品一致・価格確認済みで利益基準に届く・利益確定や購入推奨ではない）】${rp.applyCandidates ?? 0}件（うち本日新規 ${rp.newApplyCandidates ?? 0}件）`);
+for (const f of await all(`SELECT asin, product_name, supplier_name, buy_price, amazon_price, profit, unknown_costs, breakeven_json FROM findings WHERE display_category = 'APPLY_CANDIDATE' AND expired_at IS NULL ORDER BY profit DESC LIMIT 10`)) {
+  const be = f.breakeven_json ? JSON.parse(f.breakeven_json) : null;
+  console.log(`   ${f.asin} ${String(f.product_name).slice(0, 30)} / 仕入${f.buy_price}円(${f.supplier_name}) / Amazon${f.amazon_price}円 / 利益の上限${f.profit}円${be ? `・未確認費用は合計${be.maxUnknownTotal}円まで` : ""}`);
+}
+console.log(`【費用確認待ちの商品（出品申請は不要・未確認費用を0円とした上限の見込み）】${rp.costWaiting ?? 0}件`);
+for (const f of await all(`SELECT asin, product_name, buy_price, amazon_price, profit, listing_status, breakeven_json FROM findings WHERE display_category = 'CONDITIONAL' AND expired_at IS NULL ORDER BY profit DESC LIMIT 10`)) {
+  const be = f.breakeven_json ? JSON.parse(f.breakeven_json) : null;
+  console.log(`   ${f.asin} ${String(f.product_name).slice(0, 30)} / 仕入${f.buy_price}円 / Amazon${f.amazon_price}円 / 上限${f.profit}円${be ? `・未確認費用は合計${be.maxUnknownTotal}円まで` : ""} / ${f.listing_status === "ALLOWED" ? "今すぐ出品可能" : "確認不能"}`);
+}
 console.log(`【別集計（利益商品ではない）】新規の条件付き候補 ${rp.newConditional}件 / 新規の要確認 ${rp.newManualReview}件`);
 const ku = await get("SELECT * FROM keepa_usage_daily WHERE day = ?", [today]);
 if (ku) console.log(`【Keepa ${today}】実消費 ${ku.tokens_consumed} / 呼び出し ${ku.calls} / キャッシュ命中 ${ku.cache_hits} / 残量(最新) ${ku.tokens_left_last ?? "-"} / 残量(最低) ${ku.tokens_left_min ?? "-"} / 補充待ち ${ku.wait_minutes ?? 0}分`);

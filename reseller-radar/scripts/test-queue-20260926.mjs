@@ -188,6 +188,7 @@ test("配分: 取り出しは 6/2/2 の順で、空のクラスは代わりを�
   const { processQueue, createBudget } = await import("../lib/pipeline.mjs");
   await db.run("DELETE FROM crawl_queue");
   await db.run("UPDATE settings SET value = '0' WHERE key = 'reverse_share'"); // この試験は逆引き枠なしの 6/2/2 を確認する
+  await db.run("INSERT INTO settings (key, value) VALUES ('alloc_mode', 'classes') ON CONFLICT(key) DO UPDATE SET value = 'classes'"); // 旧配分モード
   const add = (k, cls) => db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, alloc_class, priority) VALUES (?, 1, 3, 'x', ?, 1000, 'pending', ?, 0)", [k, JSON.stringify({ offerKey: k, name: k, price: 1000, inStock: false }), cls]);
   for (let i = 0; i < 20; i++) await add(`s${i}`, "SALE_OK");
   for (let i = 0; i < 20; i++) await add(`a${i}`, "APPLY");
@@ -333,4 +334,38 @@ test("サービス出品の商品種別: Yahoo!の修理全般(47906)・楽天�
   assert.equal(isServiceListing({ name: "ダイソン V12 本体", source: "rakuten_api", genreId: "550695" }), true);
   assert.equal(isServiceListing({ name: "ダイソン V12 メーカー保証2年", source: "yahoo_api", genreId: "1234", genreName: "掃除機" }), false);
   assert.equal(isServiceListing("自転車 パンク修理キット"), false);
+});
+
+test("免許・資格: 医薬品・医療機器・たばこは除外、血圧計などは確認待ち、普通の家電は対象", async () => {
+  const { licenseCheck } = await import("../lib/license-filter.mjs");
+  assert.equal(licenseCheck({ name: "【第2類医薬品】かぜ薬 60錠" }).level, "EXCLUDE");
+  assert.equal(licenseCheck({ name: "オムロン 低周波 管理医療機器 認証番号" }).level, "EXCLUDE");
+  assert.equal(licenseCheck({ name: "1dayコンタクトレンズ 30枚" }).level, "EXCLUDE");
+  assert.equal(licenseCheck({ name: "加熱式たばこ 用 カートリッジ" }).level, "EXCLUDE");
+  assert.equal(licenseCheck({ name: "x", categoryTree: [{ name: "ドラッグストア" }, { name: "医薬品" }] }).level, "EXCLUDE");
+  assert.equal(licenseCheck({ name: "オムロン 上腕式血圧計 HCR-7106" }).level, "AMBIGUOUS");
+  assert.equal(licenseCheck({ name: "タイガー 電気ポット PIG-H300K" }).level, "OK");
+  assert.equal(licenseCheck({ name: "電子タバコケース レザー" }).level, "OK");
+});
+
+test("出品制限の表示は4区分で、出品不可と出品申請が必要を混同しない", async () => {
+  const { listingLabel, categoryLabel, GATE_CATEGORY } = await import("../lib/gate.mjs");
+  assert.equal(listingLabel("ALLOWED"), "今すぐ出品可能");
+  assert.equal(listingLabel("APPROVAL_REQUIRED"), "出品申請が必要");
+  assert.equal(listingLabel("RESTRICTED"), "出品不可");
+  assert.equal(listingLabel(null), "確認不能");
+  assert.equal(categoryLabel(GATE_CATEGORY.APPLY_CANDIDATE), "出品申請が必要（申請候補）");
+});
+
+test("利益優先モード: 出品可否のクラスで枠を分けず、優先度（利益の見込み）順。出品不可だけ最後", async () => {
+  const db = await import("../lib/db.js");
+  await db.run("INSERT INTO settings (key, value) VALUES ('alloc_mode', 'profit') ON CONFLICT(key) DO UPDATE SET value = 'profit'");
+  await db.run("UPDATE settings SET value = '0' WHERE key = 'reverse_share'");
+  const { processQueue, createBudget } = await import("../lib/pipeline.mjs?profit");
+  await db.run("DELETE FROM crawl_queue");
+  const add = (k, cls, pr) => db.run("INSERT INTO crawl_queue (offer_key, task_id, supplier_id, source, payload_json, price, status, alloc_class, priority) VALUES (?, 1, 3, 'x', ?, 1000, 'pending', ?, ?)", [k, JSON.stringify({ offerKey: k, name: k, price: 1000, inStock: false }), cls, pr]);
+  await add("apply-high", "APPLY", 90); await add("ok-low", "SALE_OK", 10); await add("blocked-high", "BLOCKED", 99); await add("explore-mid", "EXPLORE", 50);
+  await processQueue(createBudget({ maxMs: 60000, maxItems: 3, tokenFloor: 0 }));
+  const done = (await db.all("SELECT offer_key FROM crawl_queue WHERE status='done' ORDER BY offer_key")).map((r) => r.offer_key);
+  assert.deepEqual(done, ["apply-high", "explore-mid", "ok-low"]); // 出品申請が必要でも利益の見込みが高ければ先。出品不可は最後
 });

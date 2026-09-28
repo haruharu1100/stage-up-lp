@@ -4,7 +4,7 @@ import { getListingRestriction } from "../lib/spapi-restrictions.mjs";
 let asins = process.argv.slice(2);
 if (!asins.length) {
   const { all } = await import("../lib/db.js");
-  asins = (await all("SELECT DISTINCT asin FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL")).map((r) => r.asin);
+  asins = (await all("SELECT DISTINCT asin FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW','APPLY_CANDIDATE') AND expired_at IS NULL")).map((r) => r.asin);
 }
 for (const a of asins) {
   const r = await getListingRestriction(a);

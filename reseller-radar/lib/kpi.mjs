@@ -187,11 +187,17 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
   const reverified = rv.length;
   // 候補の失効率 = 当日失効した候補 ÷（当日失効 ＋ 日の終わりに有効な候補）
   const expiredToday = await get(`SELECT COUNT(DISTINCT target_id) AS c FROM candidate_status_log WHERE new_status = 'EXPIRED' AND ${JSTd("decided_at")}`, [day]);
-  const activeNow = await get(`SELECT COUNT(*) AS c FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL`);
+  const activeNow = await get(`SELECT COUNT(*) AS c FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW','APPLY_CANDIDATE') AND expired_at IS NULL`);
   const staleQueue = await get(`SELECT COUNT(*) AS c FROM crawl_queue WHERE status = 'stale' AND ${JSTd("processed_at")}`, [day]);
   const savedCond = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'CONDITIONAL' AND expired_at IS NULL AND ${JSTd("first_found_at")}`, [day]);
   const savedManual = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'MANUAL_REVIEW' AND expired_at IS NULL AND ${JSTd("first_found_at")}`, [day]);
   const ex = Number(expiredToday?.c || 0), act = Number(activeNow?.c || 0);
+  // ★2026-09-28 本人方針の別集計（利益確定・購入推奨ではない）
+  //   申請候補 = 商品一致・価格確認済みで利益基準に届き、この出品アカウントでは出品申請が必要（APPLY_CANDIDATE）
+  //   費用確認待ち = 出品申請は不要（今すぐ出品可能・確認不能）で、利益基準に届くが必要費用が未確認（CONDITIONAL）
+  const applyAll = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'APPLY_CANDIDATE' AND expired_at IS NULL`);
+  const applyNew = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'APPLY_CANDIDATE' AND expired_at IS NULL AND ${JSTd("first_found_at")}`, [day]);
+  const costAll = await get(`SELECT COUNT(DISTINCT asin) AS c FROM findings WHERE display_category = 'CONDITIONAL' AND expired_at IS NULL`);
   const stillBuyable = rv.filter((r) => r.reason_code === "REVERIFIED" && r.new_status && r.new_status !== "EXPIRED").length;
   return {
     newInflow: Number(inflow?.c || 0),
@@ -208,6 +214,9 @@ export async function dailyReport(day, { primary_kpi, keepa_tokens, queue_pendin
     candidatesExpired: ex,
     candidateExpiryRate: ex + act ? Math.round((ex / (ex + act)) * 1000) / 10 : null,
     newConditional: Number(savedCond?.c || 0),
+    applyCandidates: Number(applyAll?.c || 0),
+    newApplyCandidates: Number(applyNew?.c || 0),
+    costWaiting: Number(costAll?.c || 0),
     newManualReview: Number(savedManual?.c || 0),
   };
 }

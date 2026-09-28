@@ -6,7 +6,7 @@ import { reverifyFinding } from "../lib/reverify.mjs";
 const ids = process.argv.slice(2).map(Number).filter(Boolean);
 const rows = ids.length
   ? ids.map((id) => ({ id }))
-  : await all("SELECT id FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL ORDER BY id");
+  : await all("SELECT id FROM findings WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW','APPLY_CANDIDATE') AND expired_at IS NULL ORDER BY id");
 for (const { id } of rows) {
   const before = await get("SELECT * FROM findings WHERE id = ?", [id]);
   const r = await reverifyFinding(id, { by: "reverify" });

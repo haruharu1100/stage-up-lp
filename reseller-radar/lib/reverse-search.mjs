@@ -41,7 +41,8 @@ async function catalogInfo(token, asin) {
 
 // 対象の商品表を作る／更新する（出品可能なASIN。採算が分かっているものだけ上限を計算）
 export async function buildTargets() {
-  const allowed = await all(`SELECT asin, checked_at FROM asin_listing WHERE status = 'ALLOWED' AND julianday('now') - julianday(checked_at) <= 7`);
+  // ★2026-09-28 本人方針: 出品申請が必要なASINも調べる（research_only=1）。出品不可（RESTRICTED）は対象外
+  const allowed = await all(`SELECT asin, checked_at, status FROM asin_listing WHERE status IN ('ALLOWED','APPROVAL_REQUIRED') AND julianday('now') - julianday(checked_at) <= 7`);
   const token = await spToken();
   let added = 0, noEcon = 0;
   for (const a of allowed) {
@@ -55,17 +56,17 @@ export async function buildTargets() {
     if (!e) noEcon++;
     const maxBuy = e ? maxBuyPrice(e.sale_price, e.costs_ex_buy) : null;
     await run(
-      `INSERT INTO target_products (asin, jan, model, brand, title, sale_price, costs_ex_buy, max_buy, listing_status, listing_checked_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ALLOWED', ?, datetime('now'))
+      `INSERT INTO target_products (asin, jan, model, brand, title, sale_price, costs_ex_buy, max_buy, listing_status, listing_checked_at, updated_at, research_only)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
        ON CONFLICT(asin) DO UPDATE SET jan = COALESCE(excluded.jan, jan), model = COALESCE(excluded.model, model), brand = COALESCE(excluded.brand, brand),
          title = COALESCE(excluded.title, title), sale_price = excluded.sale_price, costs_ex_buy = excluded.costs_ex_buy, max_buy = excluded.max_buy,
-         listing_status = 'ALLOWED', listing_checked_at = excluded.listing_checked_at, updated_at = excluded.updated_at`,
-      [a.asin, info?.jan || e?.jan || null, info?.model || null, info?.brand || null, info?.title || null, e?.sale_price ?? null, e?.costs_ex_buy ?? null, maxBuy, a.checked_at]
+         listing_status = excluded.listing_status, listing_checked_at = excluded.listing_checked_at, research_only = excluded.research_only, updated_at = excluded.updated_at`,
+      [a.asin, info?.jan || e?.jan || null, info?.model || null, info?.brand || null, info?.title || null, e?.sale_price ?? null, e?.costs_ex_buy ?? null, maxBuy, a.status, a.checked_at, a.status === "APPROVAL_REQUIRED" ? 1 : 0]
     );
     if (!ex) added++;
   }
   // 出品可能でなくなった対象は外す（行は残し listing_status を更新）
-  await run(`UPDATE target_products SET listing_status = 'NOT_ALLOWED_NOW' WHERE asin NOT IN (SELECT asin FROM asin_listing WHERE status = 'ALLOWED' AND julianday('now') - julianday(checked_at) <= 7)`);
+  await run(`UPDATE target_products SET listing_status = 'NOT_TARGET_NOW' WHERE asin NOT IN (SELECT asin FROM asin_listing WHERE status IN ('ALLOWED','APPROVAL_REQUIRED') AND julianday('now') - julianday(checked_at) <= 7)`);
   return { targets: allowed.length, added, noEcon };
 }
 
@@ -119,7 +120,7 @@ export function entranceReason(it, t) {
 export async function runReverseSearch({ limit = 60, enqueue } = {}) {
   const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0, service: 0, tooCheap: 0, targetNotDomestic: 0, itemNotDomestic: 0, packMismatch: 0, quarantined: 0 };
   const targets = await all(
-    `SELECT * FROM target_products WHERE listing_status = 'ALLOWED' AND (jan IS NOT NULL OR model IS NOT NULL)
+    `SELECT * FROM target_products WHERE listing_status IN ('ALLOWED','APPROVAL_REQUIRED') AND (jan IS NOT NULL OR model IS NOT NULL)
      ORDER BY (last_searched_at IS NULL) DESC, last_searched_at ASC LIMIT ?`, [limit]);
   out.targets = targets.length;
   const tY = await reverseTask(4), tR = await reverseTask(3);

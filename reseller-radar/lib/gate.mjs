@@ -27,6 +27,9 @@ export const GATE_CATEGORY = Object.freeze({
   MANUAL_REVIEW: "MANUAL_REVIEW", // 要確認：商品一致・状態・バリエーション・値崩れが未確認
   EXCLUDED: "EXCLUDED", // 赤字／安全マージン未達／ストレス落ち／出品規制
   EXPIRED: "EXPIRED", // 失効：再確認で値上がり・売切れ・誤読・情報期限切れ
+  // ★2026-09-28 本人方針: 商品一致・価格確認済みで利益基準に届き、この出品アカウントでは「出品申請が必要」な商品。
+  //   削除せず申請候補として残す。利益確定・購入推奨ではない（出品できないため）。
+  APPLY_CANDIDATE: "APPLY_CANDIDATE",
   // 旧区分（2026-09-25 以前の行の読み替え用。新規には付けない）
   AUTO_PROFIT: "AUTO_PROFIT",
   ESTIMATED_PROFIT: "ESTIMATED_PROFIT",
@@ -166,6 +169,7 @@ export function categoryLabel(cat) {
     case GATE_CATEGORY.VERIFIED_PROFIT: return "再確認済み利益候補";
     case GATE_CATEGORY.CONDITIONAL: return "条件付き候補";
     case GATE_CATEGORY.MANUAL_REVIEW: return "要確認";
+    case GATE_CATEGORY.APPLY_CANDIDATE: return "出品申請が必要（申請候補）";
     case GATE_CATEGORY.EXPIRED: return "失効";
     case GATE_CATEGORY.AUTO_PROFIT:
     case GATE_CATEGORY.ESTIMATED_PROFIT: return "旧判定（再確認前）";
@@ -209,4 +213,9 @@ export function computeKpi(rows) {
   k.avgNetProfit = netCnt ? Math.round(netSum / netCnt) : null;
   k.avgRoi = roiCnt ? Math.round((roiSum / roiCnt) * 10) / 10 : null;
   return k;
+}
+
+// 出品制限の表示（2026-09-28 本人指定の4区分。「出品不可」と「出品申請が必要」は混同しない）
+export function listingLabel(status) {
+  return { ALLOWED: "今すぐ出品可能", APPROVAL_REQUIRED: "出品申請が必要", RESTRICTED: "出品不可", UNKNOWN: "確認不能" }[status] || "確認不能";
 }

@@ -24,6 +24,7 @@ import { listingFor, classifyQueueItem, reclassifyPending } from "./listing-cach
 import { slotPattern, FALLBACK, DEFAULT_SHARES } from "./brand.mjs";
 import { classifySupply, expectedMonthlySales } from "./supply.mjs";
 import { isServiceListing } from "./service-listing.mjs";
+import { licenseCheck } from "./license-filter.mjs";
 
 // 商品(ASIN)と店舗オファーの結び付きを追記する（上書きしない）
 export async function linkOffer(offerKey, asin, relation, matchStatus = null) {
@@ -357,6 +358,7 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     purchasable_qty: it.purchasableQty != null ? it.purchasableQty : null, // 取得元（卸データの在庫数など）で分かる場合だけ。楽天・Yahoo!は不明
     run_id: ctx.runId || null,
     route: ctx.route || null,
+    pre_listing_category: ctx.preListing || null,
     supply_type: ctx.supply ? ctx.supply.type : null,
     supply_evidence: ctx.supply ? ctx.supply.evidence : null,
     expected_monthly_sales: ctx.supply ? ctx.supply.expected.value : null,
@@ -420,6 +422,9 @@ export async function processQueueItem(row, ctx = {}) {
   if (!it.observedAt && row.last_seen_at) it.observedAt = new Date(Date.parse(String(row.last_seen_at).replace(" ", "T") + "Z")).toISOString();
   if (it.inStock === false) return { code: "SOLD_OUT" };
   // 商品そのものではない出品（修理・延長保証の加入料・工事など）は全経路でKeepaを使う前に外す（2026-09-28）
+  // 取扱いに免許・資格が必要な商品は探索対象から外す（名前で確実に分かるものはKeepa前に）
+  const lic0 = licenseCheck({ name: it.name });
+  if (lic0.level === "EXCLUDE") return { code: "LICENSE_REQUIRED", error: `取扱いに免許・資格が必要: ${lic0.reason}` };
   if (isServiceListing(it)) return { code: "SERVICE_LISTING", error: `商品ではない出品（修理・保証加入料・工事等${it.genreId ? `・カテゴリ${it.genreId}${it.genreName ? " " + it.genreName : ""}` : ""}）` };
   if (it.condition === "used" || (!it.forceNew && !isNewPurchasable(it.name, task.supplier_name))) return { code: "NOT_NEW" };
   // 状態が理由で「再確認済み利益候補」になり得ない商品は、Keepa（名前検索10トークン）を使う前に外す。
@@ -559,21 +564,40 @@ export async function processQueueItem(row, ctx = {}) {
   // 出品できるか（2026-09-26）: 再確認済み利益候補は「出品可能」が確認できたものだけ。
   //   許可が必要・制限あり → 要確認へ / 確認できない → 条件付き止まり（出品できる扱いにしない）
   // 再確認済み利益候補にする直前は、出品制限をキャッシュを使わず確認し直す（2026-09-27）
+  // 免許・資格（Amazonのカテゴリーとタイトルでも確認）: 確実に該当→除外、曖昧→確認待ち（利益商品にしない）
+  const lic = licenseCheck({ name: it.name, amazonTitle: info.title, categoryTree: info.categoryTree });
+  if (lic.level === "EXCLUDE") return { code: "LICENSE_REQUIRED", asin: info.asin, matchStatus: info.matchStatus, error: `取扱いに免許・資格が必要: ${lic.reason}` };
+  if (lic.level === "AMBIGUOUS" && (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL)) {
+    gate.category = GATE_CATEGORY.MANUAL_REVIEW;
+    gate.isDeal = 0;
+    gate.reasons = [...(gate.reasons || []), `確認待ち: ${lic.reason}`];
+  }
+  // ★2026-09-28 本人方針: 出品制限は利益が残った後に確認し、候補から落とさない。
+  //   出品制限で変える前の判定（利益・一致・価格・費用）を pre_listing_category に残す。
+  const preListing = gate.category;
   let listing = listing0;
-  if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT && listing0.cached) listing = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: true });
-  if (listing.status === "APPROVAL_REQUIRED" || listing.status === "RESTRICTED") {
+  if ((gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) && listing0.cached) listing = await listingFor(info.asin, info.brand || null, { taskBrand, fresh: true });
+  if (listing.status === "APPROVAL_REQUIRED") {
+    // 出品申請が必要 → 申請候補として残す（利益確定・購入推奨ではない）
+    if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) {
+      gate.category = GATE_CATEGORY.APPLY_CANDIDATE;
+      gate.isDeal = 0;
+    }
+    gate.reasons = [...(gate.reasons || []), `出品申請が必要（${listing.reasons.join(" / ") || "許可が必要"}）`];
+  } else if (listing.status === "RESTRICTED") {
+    // 出品不可（申請も受け付けない）→ 記録は残すが候補にしない
     if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL) {
       gate.category = GATE_CATEGORY.MANUAL_REVIEW;
       gate.isDeal = 0;
     }
-    gate.reasons = [...(gate.reasons || []), `出品できない（${listing.reasons.join(" / ") || listing.status}）`];
+    gate.reasons = [...(gate.reasons || []), `出品不可（${listing.reasons.join(" / ") || "制限あり"}）`];
   } else if (listing.status !== "ALLOWED" && gate.category === GATE_CATEGORY.VERIFIED_PROFIT) {
     gate.category = GATE_CATEGORY.CONDITIONAL;
     gate.isDeal = 0;
     gate.reasons = [...(gate.reasons || []), `出品可否を確認できない（${listing.reasons.join(" / ")}）`];
   }
   const supply = await supplyFor(it, info);
-  const saved = await saveFinding(task, it, info, verdict, gate, { ...ctx, listing, supply });
+  const saved = await saveFinding(task, it, info, verdict, gate, { ...ctx, listing, supply, preListing });
   if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT) await saveNotification(task, it, info, verdict);
   if (ctx.onSaved) await ctx.onSaved({ category: gate.category, isNew: saved.isNew, findingId: saved.id });
   return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew, asin: info.asin, matchStatus: info.matchStatus };
@@ -592,6 +616,16 @@ let _claimCount = 0;
 let _pattern = null;
 async function allocPattern() {
   if (_pattern && _pattern.at > Date.now() - 10 * 60 * 1000) return _pattern.list;
+  // ★2026-09-28 本人方針「利益が出る商品を見つけることが最優先」: alloc_mode=profit では出品可否で枠を分けず、
+  //   逆引き（reverse_share%）以外はすべて利益の見込み（優先度）順。出品不可だけ最後。
+  if (((await getSetting("alloc_mode")) || "profit") === "profit") {
+    const rv = Math.min(80, Math.max(0, Number(await getSetting("reverse_share")) || 0));
+    const n = Math.round(rv / 5);
+    const list = [];
+    for (let i = 0; i < 20; i++) list.push(Math.floor(((i + 1) * n) / 20) > Math.floor((i * n) / 20) ? "REVERSE" : "ANY"); // 20枠に均等に散らす
+    _pattern = { at: Date.now(), list };
+    return list;
+  }
   const v = String((await getSetting("alloc_shares")) || "60,20,20").split(",").map((x) => Math.max(0, Number(x) || 0));
   const base = v.length === 3 && v.some((x) => x > 0) ? { SALE_OK: v[0], APPLY: v[1], EXPLORE: v[2] } : DEFAULT_SHARES;
   // 逆引き（2026-09-27〜 探索方法の比較）: settings.reverse_share % を逆引きに、残りを従来の配分で分ける
@@ -603,6 +637,13 @@ async function allocPattern() {
 }
 async function pickOne(cls, excludeIds) {
   const not = excludeIds.length ? `AND id NOT IN (${excludeIds.join(",")})` : "";
+  if (cls === "ANY") {
+    return get(
+      `SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(route,'') NOT IN ('REVERSE','WHOLESALE') ${not}
+         AND last_seen_at > datetime('now', '-${QUEUE_STALE_HOURS - 1} hours')
+       ORDER BY (COALESCE(alloc_class,'') = 'BLOCKED') ASC, COALESCE(priority, 0) DESC, last_seen_at ASC, id ASC LIMIT 1`
+    ) || (await pickOne("REVERSE", excludeIds));
+  }
   for (const c of FALLBACK[cls] || [cls]) {
     const r = await get(
       `SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(alloc_class, 'EXPLORE') = ? ${not}
@@ -738,7 +779,7 @@ export async function queueStats() {
 export async function expireStale() {
   const rows = await all(
     `SELECT id, asin, display_category, supplier_observed_at FROM findings
-     WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW') AND expired_at IS NULL
+     WHERE display_category IN ('VERIFIED_PROFIT','CONDITIONAL','MANUAL_REVIEW','APPLY_CANDIDATE') AND expired_at IS NULL
        AND (supplier_observed_at IS NULL OR julianday('now') - julianday(supplier_observed_at) > ?)`,
     [FRESH_HOURS / 24]
   );
