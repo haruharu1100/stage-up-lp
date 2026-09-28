@@ -1,6 +1,6 @@
 // 探索方法の7日比較（従来 vs 逆引き）: 比較開始（settings.method_compare_started_at）からの累計
 //   同じKeepa消費量で比べるため100トークンあたりを併記。古いキューの消化件数や保存数は成果にしない。
-import { getSetting } from "../lib/db.js";
+import { getSetting, all } from "../lib/db.js";
 import { computeMethodMetrics, computeFunnel } from "../lib/kpi.mjs";
 const pf = (f) => {
   console.log("【段階別の歩留まり（同じKeepa消費量あたり＝100トークンあたりを併記）】方法|取得商品数|Keepa|処理|①正確な一致|②仕入れ上限以下(上限不明)|③今も買える|④出品可能|⑤費用確認済み(費用確認待ち＝判定不能)|⑥主指標|100トークンあたり ①/②/③/④/⑤/⑥");
@@ -28,5 +28,8 @@ pf(await computeFunnel({ since, until: v2 }));
 console.log(`\n▼ 期間B（条件変更後・9/28 13:45 JST〜）: ${v2} 〜 現在（UTC）`);
 pf(await computeFunnel({ since: v2 }));
 console.log(`逆引きの入口（累計）: ${JSON.stringify(m.REVERSE.entrance)}`);
+// 延べ件数（同じオファーを別の回で見つけた分も数える）と重複除去後の件数を分けて出す
+const ent = await all(`SELECT reason, SUM(times) AS gross, COUNT(*) AS uniq FROM reverse_entrance_log GROUP BY reason ORDER BY gross DESC`);
+console.log("逆引きの入口 理由別（延べ／重複除去後）: " + ent.map((r) => `${r.reason} ${r.gross}/${r.uniq}`).join("・") + "（記録は9/28 14時以降。それより前は延べのみ）");
 console.log(Number(days) >= 7 ? "→ 7日経過。主指標/100トークンで比較する（両方0件なら0件と報告し、未測定の効果は書かない）。" : `→ 比較はあと約${(7 - Number(days)).toFixed(1)}日。`);
 process.exit(0);
