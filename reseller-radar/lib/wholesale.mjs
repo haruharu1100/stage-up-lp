@@ -402,7 +402,8 @@ export async function importWholesale(text, { source = "generic", supplier = "",
       await run("UPDATE wholesale_items SET channel_status = ?, channel_evidence = ?, min_order = ?, purchase_blockers = ? WHERE source = ? AND supplier = ? AND sku = ?",
         [ch.status, ch.evidence, w.minOrder, blockers.join(" / ") || null, source, sup, w.sku]);
       out.status[status] = (out.status[status] || 0) + 1;
-      if (status === "QUEUED" && enqueue) {
+      // ① 探索と購入推奨を分ける: 販路条件が未確認でも、全件処理では商品一致と利益の探索のために巡回へ入れる（「販路条件確認待ち」と明示し、再確認済み・購入推奨には上げない）
+      if ((status === "QUEUED" || (status === "CHANNEL_PENDING" && !dry)) && enqueue) {
         const it = {
           source: "wholesale", offerKey: `wholesale:${source}:${sup}:${w.sku}`, name: w.name, price: w.landedUnitCost, jan: w.jan,
           priceSource: "WHOLESALE_CSV", priceStructured: true, link: w.url, shopName: sup, inStock: w.inStock, purchasableQty: w.stockQty,

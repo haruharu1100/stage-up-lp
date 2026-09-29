@@ -553,3 +553,25 @@ test("販路条件: ネット販売可はAmazon許可の証拠にしない。商
   assert.equal(sm.filter((x) => x.抽出理由.includes("全件")).length, 2);
   assert.equal(sm.filter((x) => x.抽出理由.includes("属性")).length, 10);
 });
+
+test("月の確定利益: 販売実績なしは「記録上0円・検証未開始」、費用が1つでも未取得なら確定しない、全部そろえば確定", async () => {
+  const { computeMonth } = await import("../lib/realized-profit.mjs");
+  assert.equal(computeMonth("2026-10", [], []).status, "NOT_STARTED");
+  assert.match(computeMonth("2026-10", [], []).label, /記録上0円・検証未開始/);
+  const sale = { posted_on: "2026/10/05 10:00:00 JST", sku: "S1", txn_type: "注文", qty: 2, product_sales: 20000, shipping_credits: 0, promo: 0, selling_fees: -2000, fba_fees: -900, other_fees: 0, total: 17100 };
+  const buy = { purchased_on: "2026-10-01", sku: "S1", qty: 5, unit_cost: 6000, shipping: 500, other_cost: 100 };
+  const r1 = computeMonth("2026-10", [sale], [buy]);
+  assert.equal(r1.status, "INCOMPLETE"); // 納品送料・保管料の記録なし
+  assert.equal(r1.profit, null);
+  assert.ok(r1.missing.some((x) => x.includes("FBA納品送料")) && r1.missing.some((x) => x.includes("保管料")));
+  const inbound = { posted_on: "2026/10/03", sku: "", txn_type: "FBA納品手数料（パートナーキャリア）", qty: 0, total: -600 };
+  const storage = { posted_on: "2026/10/31", sku: "", txn_type: "FBA在庫保管手数料", qty: 0, total: -50 };
+  const r2 = computeMonth("2026-10", [sale, inbound, storage], [buy]);
+  assert.equal(r2.status, "CONFIRMED");
+  // 20000 − 2000 − 900 − 600 − 50 − 仕入原価2個12000 − 仕入送料200 − 梱包費40 = 4210
+  assert.equal(r2.profit, 4210);
+  const r3 = computeMonth("2026-10", [sale, inbound, storage], [{ ...buy, shipping: null }]);
+  assert.ok(r3.missing.some((x) => x.includes("仕入送料")));
+  const r4 = computeMonth("2026-10", [sale, inbound, storage], [{ ...buy, qty: 1 }]);
+  assert.ok(r4.missing.some((x) => x.includes("仕入原価")));
+});

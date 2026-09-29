@@ -584,13 +584,17 @@ export async function processQueueItem(row, ctx = {}) {
     }
   }
   // 卸データ: 仕入れ先のAmazon販売可否・価格の取得時刻・送料と注文条件が確認できるまで「再確認済み」にしない
-  if (row.route === "WHOLESALE" && it.wholesale && gate.category === GATE_CATEGORY.VERIFIED_PROFIT) {
+  // （2026-09-29）販路条件確認待ちなどの不足は、申請候補・条件付きでも理由に必ず表示する。再確認済みからは降格
+  if (row.route === "WHOLESALE" && it.wholesale && gate.category !== GATE_CATEGORY.EXCLUDED) {
     const miss = [];
     if (it.wholesale.channelStatus !== "AMAZON_OK" && it.wholesale.amazonSale !== "CONFIRMED") miss.push("販路条件確認待ち（Amazon販売可否の根拠なし・ネット販売可だけでは決めない）");
     for (const b of it.wholesale.blockers || []) if (!miss.includes(b)) miss.push(b);
     if (!it.wholesale.priceObservedAt) miss.push("卸価格の取得時刻が不明");
     if (!it.wholesale.shippingKnown || it.wholesale.deliveryTerms) miss.push("送料・注文条件が未確定");
-    if (miss.length) { gate.category = GATE_CATEGORY.CONDITIONAL; gate.isDeal = 0; gate.reasons = [...(gate.reasons || []), ...miss]; }
+    if (miss.length) {
+      if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT) { gate.category = GATE_CATEGORY.CONDITIONAL; gate.isDeal = 0; }
+      gate.reasons = [...(gate.reasons || []), ...miss.filter((x) => !(gate.reasons || []).includes(x))];
+    }
   }
   // 隔離から戻した安値オファー: 特価の可能性はあるが価格が不自然なので、再確認済みにはしない（要確認止まり）
   if (it.suspectCheap && (gate.category === GATE_CATEGORY.VERIFIED_PROFIT || gate.category === GATE_CATEGORY.CONDITIONAL)) {
