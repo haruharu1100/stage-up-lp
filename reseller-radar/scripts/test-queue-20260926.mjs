@@ -392,3 +392,13 @@ test("実地確認で外した候補: 同じ出品が巡回で再び見つかっ
   assert.equal(row2.display_category, "APPLY_CANDIDATE");
   assert.equal(row2.expired_at, null);
 });
+
+test("まとめ売りの個数: 中身の枚数（10枚入）と「10個セット」を取り違えない。「4点セット」は1商品", async () => {
+  const { extractSetCount } = await import("../lib/match.mjs");
+  assert.equal(extractSetCount("コクヨ 賞状用紙「OA対応」B5 横書き用 10枚 [カ-SJ205] 10個セット"), 10);
+  assert.equal(extractSetCount("メール便発送 コクヨ 賞状用紙(OA対応) ヨコ書き用(タテ型) 10枚入 B5 カ-SJ205"), null);
+  assert.equal(extractSetCount("ティファール インジニオ・ネオ IHパレット アミ セット4 L835S4 4点セット"), null);
+  assert.equal(extractSetCount("洗剤 詰め替え 3箱セット"), 3);
+  assert.equal(extractSetCount("乾電池 単3 2セット"), 2);
+  assert.equal(extractSetCount("乾電池 単3 8本入"), null);
+});

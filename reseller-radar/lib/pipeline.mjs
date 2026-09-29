@@ -18,7 +18,7 @@ import { resolveAccess, SOURCE_POLICY } from "./source-policy.mjs";
 import { searchRakuten, searchYahoo, keywordFromTaskUrl } from "./sources/official-api.mjs";
 import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./crawler.js";
 import { lookupProduct, judge, fetchImageByAsin, amazonPackCount } from "./amazon.js";
-import { extractPackCount, AUTO_ELIGIBLE_STATUSES as AUTO_ELIGIBLE } from "./match.mjs";
+import { extractPackCount, extractSetCount, AUTO_ELIGIBLE_STATUSES as AUTO_ELIGIBLE } from "./match.mjs";
 import { getConfirmedFees } from "./spapi-fees.mjs";
 import { listingFor, classifyQueueItem, reclassifyPending } from "./listing-cache.mjs";
 import { slotPattern, FALLBACK, DEFAULT_SHARES } from "./brand.mjs";
@@ -471,6 +471,13 @@ export async function processQueueItem(row, ctx = {}) {
   // ★2026-09-26: 入数が違う（仕入れ1個 ↔ Amazon 10個入り 等）ときは、Amazonの1出品分を揃える個数ぶんの
   //   仕入れ値で計算する（従来は1個の値段で10個入りの売価と比べ、利益を大きく見せていた）。割り切れなければ除外。
   const packMultiplier = (cand) => {
+    // まとめ売りの個数がAmazonの題名にあれば、それを優先（中身の枚数と取り違えない）
+    const amzSet = extractSetCount(cand.title || "");
+    if (amzSet) {
+      const supSet = extractSetCount(it.name || "") || 1;
+      if (amzSet === supSet) return 1;
+      return amzSet % supSet === 0 ? amzSet / supSet : null;
+    }
     const amz = amazonPackCount(cand);
     if (!amz) return 1;
     const sup = extractPackCount(it.name || "") || 1;
@@ -493,7 +500,7 @@ export async function processQueueItem(row, ctx = {}) {
     return v;
   };
   if (!info.conservativeSalePrice) return { code: "NO_SALEPRICE" };
-  if (packMultiplier(info) == null) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, error: `入数が一致せず、何個仕入れればAmazonの1出品分になるか決められない（Amazon ${amazonPackCount(info)}・仕入れ名の数量 ${extractPackCount(it.name || "") || 1}）` };
+  if (packMultiplier(info) == null) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, error: `入数が一致せず、何個仕入れればAmazonの1出品分になるか決められない（Amazon ${extractSetCount(info.title || "") || amazonPackCount(info)}・仕入れ名の数量 ${extractPackCount(it.name || "") || 1}）` };
   let verdict = await evaluate(info);
   if (verdict && verdict.packMultiplier === 1) await saveEconomics(info, it, verdict);
   let gate = applyGates(it, info, verdict);

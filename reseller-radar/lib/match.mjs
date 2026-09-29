@@ -261,6 +261,16 @@ export function extractPackCount(text) {
   return null;
 }
 
+// まとめ売りの個数（「10個セット」「3箱セット」「2セット」）。中身の枚数（10枚入）や「4点セット」（1商品の構成）は数えない。
+//   ★2026-09-29: 「賞状用紙 10枚入」↔ Amazon「10枚 10個セット」を同じ入数と判定し、1個の値段で10個セットと比べていた実例あり。
+export function extractSetCount(text) {
+  const s = norm(text);
+  const m = s.match(/(\d+)\s*(個|箱|パック|袋|冊)\s*(セット|組)/) || s.match(/(?<![\d点])(\d+)\s*セット(?!\s*[入内])/);
+  if (!m) return null;
+  const n = parseInt(m[1], 10);
+  return n >= 2 && n <= 999 ? n : null;
+}
+
 // 世代（文脈のある表記だけを世代とみなす）。
 // ※ "V30" 等は SDカードの動画速度クラス（V30/V60/V90）であり世代ではないので扱わない。
 export function extractGeneration(text) {
