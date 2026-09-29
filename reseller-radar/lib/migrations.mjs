@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 export const MIGRATIONS = [
   {
@@ -401,6 +401,17 @@ export const MIGRATIONS = [
       // 出品制限で落とす前の判定（出品できない商品も「許可さえあれば利益条件を満たすか」を残す）
       ["findings", "pre_listing_category", "TEXT"],
       ["target_products", "research_only", "INTEGER DEFAULT 0"], // 出品許可が必要な対象（調査のために逆引きする）
+    ],
+  },
+  {
+    version: 13,
+    name: "2026-09-29 経路別の作業時間・誤候補の再発防止の修正時刻",
+    sql: [
+      // 修正（人が外した候補を自動で戻さない・N個セットの入数）の反映時刻。経路別の成果はこの前後を分けて集計する
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('fix_20260929_at', '2026-09-29 03:45:00')`,
+    ],
+    columns: [
+      ["crawl_queue", "process_ms", "INTEGER"], // 1件の照合にかかった時間（ミリ秒・再試行分は足し込み）
     ],
   },
 ];

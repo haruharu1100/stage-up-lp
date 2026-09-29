@@ -402,3 +402,38 @@ test("まとめ売りの個数: 中身の枚数（10枚入）と「10個セッ�
   assert.equal(extractSetCount("乾電池 単3 2セット"), 2);
   assert.equal(extractSetCount("乾電池 単3 8本入"), null);
 });
+
+test("再判定の条件: 価格だけの変化では戻さず、商品名（入数・状態の表記）・JAN・ASINが変われば再判定する", async () => {
+  const db = await import("../lib/db.js");
+  await db.getSetting("x");
+  const { saveFinding, changedForRejudge } = await import("../lib/pipeline.mjs");
+  const prev = { asin: "B0X", jan: "4900000000002", product_name: "テスト商品 10パック ばら売り" };
+  assert.deepEqual(changedForRejudge(prev, { jan: "4900000000002", name: "テスト商品　10パック  ばら売り" }, { asin: "B0X" }), []); // 空白の違いは同じ
+  assert.equal(changedForRejudge(prev, { jan: "4900000000002", name: "テスト商品 未開封BOX" }, { asin: "B0X" }).length, 1);
+  assert.equal(changedForRejudge(prev, { jan: "4900000000003", name: prev.product_name }, { asin: "B0X" }).length, 1);
+  assert.equal(changedForRejudge(prev, { jan: prev.jan, name: prev.product_name }, { asin: "B0Y" }).length, 1);
+  // 本番と同じ流れ: 実地確認で商品違いとして失効 → 同じ出品が値下げされて再取得 → 戻らない → 商品名が変わって再取得 → 再判定される
+  const id = (await db.run("INSERT INTO findings (offer_key, asin, jan, product_name, display_category, expired_at) VALUES ('rejudge-1', 'B0X', '4900000000002', 'テスト商品 10パック ばら売り', 'EXPIRED', datetime('now'))")).lastId;
+  await db.run("INSERT INTO candidate_status_log (target, target_id, asin, old_status, new_status, reason_code, reason_text, decided_by, decided_at) VALUES ('findings', ?, 'B0X', 'APPLY_CANDIDATE', 'EXPIRED', 'MISMATCH', 'テスト', 'field-check', datetime('now'))", [id]);
+  const call = (name, price) => saveFinding({ id: null }, { offerKey: "rejudge-1", name, jan: "4900000000002", price, link: "https://example.test/x", image: "x" }, { asin: "B0X", conservativeSalePrice: 20000, productUrl: "https://example.test/dp" }, { profit: 5000, rate: 25, fees: 3000 }, { category: "APPLY_CANDIDATE", reasons: [] }, {});
+  assert.equal((await call("テスト商品 10パック ばら売り", 9000)).heldByFieldCheck, "MISMATCH");
+  assert.equal((await db.get("SELECT expired_at FROM findings WHERE id = ?", [id])).expired_at != null, true);
+  assert.equal((await call("テスト商品 未開封BOX シュリンク付き", 9000)).heldByFieldCheck, undefined);
+  const row = await db.get("SELECT display_category, expired_at FROM findings WHERE id = ?", [id]);
+  assert.equal(row.display_category, "APPLY_CANDIDATE");
+  assert.equal(row.expired_at, null);
+  assert.ok(await db.get("SELECT 1 FROM candidate_status_log WHERE target_id = ? AND reason_code = 'REJUDGE_ALLOWED'", [id]));
+});
+
+test("まとめ売りの個数: 他の商品例でも「中身の数」と「セット数」を取り違えない", async () => {
+  const { extractSetCount } = await import("../lib/match.mjs");
+  assert.equal(extractSetCount("エリエール トイレットペーパー 12ロール ダブル 4パックセット"), 4);
+  assert.equal(extractSetCount("不織布マスク 50枚入 2箱セット"), 2);
+  assert.equal(extractSetCount("ハンドソープ 詰替用 3個組"), 3);
+  assert.equal(extractSetCount("ボールペン 黒 10本入 ×5セット"), 5);
+  assert.equal(extractSetCount("単3電池 4本パック"), null);
+  assert.equal(extractSetCount("ゴミ袋 45L 30枚入り"), null);
+  assert.equal(extractSetCount("工具セット 108点セット"), null);
+  assert.equal(extractSetCount("フライパン 9点セット 取っ手のとれる"), null);
+  assert.equal(extractSetCount("ポケモンカード 拡張パック 1BOX 30パック入り"), null);
+});

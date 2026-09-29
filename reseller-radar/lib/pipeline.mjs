@@ -290,6 +290,14 @@ function applyGates(it, info, verdict) {
 }
 
 const FIELD_STICKY = ["MISMATCH", "CONDITION", "MATCH_UNCERTAIN"];
+const normTitle = (x) => String(x || "").normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+export function changedForRejudge(prev, it, info) {
+  const out = [];
+  if (prev.asin && info.asin && prev.asin !== info.asin) out.push(`ASIN ${prev.asin}→${info.asin}`);
+  if ((prev.jan || "") !== (it.jan || "")) out.push(`JAN ${prev.jan || "なし"}→${it.jan || "なし"}`);
+  if (normTitle(prev.product_name) !== normTitle(it.name)) out.push("商品名（型番・入数・状態・出品内容の表記）が変わった");
+  return out;
+}
 export async function saveFinding(task, it, info, verdict, gate, ctx) {
   const d = verdict.detail || {};
   const uc = verdict.unitCosts || null;
@@ -308,7 +316,7 @@ export async function saveFinding(task, it, info, verdict, gate, ctx) {
       imageUrl = (await fetchImageByAsin(info.asin)) || "";
     } catch {}
   }
-  const existing = await get("SELECT id, first_found_at, found_at FROM findings WHERE offer_key = ?", [it.offerKey]);
+  const existing = await get("SELECT id, first_found_at, found_at, product_name, jan, asin FROM findings WHERE offer_key = ?", [it.offerKey]);
   const cols = {
     task_id: task.id,
     supplier_name: task.supplier_name || it.shopName || "",
@@ -378,9 +386,18 @@ export async function saveFinding(task, it, info, verdict, gate, ctx) {
       "SELECT reason_code, asin FROM candidate_status_log WHERE target = 'findings' AND target_id = ? AND decided_by = 'field-check' AND reason_code IN (" + FIELD_STICKY.map(() => "?").join(",") + ") ORDER BY id DESC LIMIT 1",
       [existing.id, ...FIELD_STICKY]
     );
-    if (human && (!human.asin || human.asin === info.asin)) {
-      await run("UPDATE findings SET supplier_observed_at = ?, amazon_observed_at = ? WHERE id = ?", [cols.supplier_observed_at, cols.amazon_observed_at, existing.id]);
-      return { id: existing.id, isNew: false, heldByFieldCheck: human.reason_code };
+    if (human) {
+      // 再判定してよいのは、失効理由に関係する情報（ASIN・JAN・商品名＝型番/入数/状態/出品内容の表記）が変わったときだけ。
+      //   価格や在庫だけが変わっても同じ商品・同じ出品条件なので戻さない。※商品ページ本文だけの変更は取得していないため検知できない
+      const changed = changedForRejudge(existing, it, info);
+      if (!changed.length) {
+        await run("UPDATE findings SET supplier_observed_at = ?, amazon_observed_at = ? WHERE id = ?", [cols.supplier_observed_at, cols.amazon_observed_at, existing.id]);
+        return { id: existing.id, isNew: false, heldByFieldCheck: human.reason_code };
+      }
+      await run(
+        "INSERT INTO candidate_status_log (target, target_id, asin, old_status, new_status, reason_code, reason_text, decided_by) VALUES ('findings', ?, ?, 'HELD', ?, 'REJUDGE_ALLOWED', ?, 'pipeline')",
+        [existing.id, info.asin, cols.display_category, `実地確認で外した後に出品内容が変わったため再判定: ${changed.join(" / ")}`]
+      );
     }
     const keys = Object.keys(cols);
     await run(
@@ -717,13 +734,13 @@ async function finishItem(row, res) {
   const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
   if (transient && row.attempts + 1 < 3) {
     // 一時的な失敗は後ろへ回して再試行（最大3回）
-    await run("UPDATE crawl_queue SET status = 'pending', enqueued_at = datetime('now'), last_error = ?, keepa_tokens = COALESCE(keepa_tokens, 0) + ? WHERE id = ?", [res.error || res.code, res.keepaTokens || 0, row.id]);
+    await run("UPDATE crawl_queue SET status = 'pending', enqueued_at = datetime('now'), last_error = ?, keepa_tokens = COALESCE(keepa_tokens, 0) + ?, process_ms = COALESCE(process_ms, 0) + ? WHERE id = ?", [res.error || res.code, res.keepaTokens || 0, res.processMs || 0, row.id]);
     return;
   }
   await run(
     `UPDATE crawl_queue SET status = ?, result = ?, last_error = ?, processed_at = datetime('now'), next_check_at = datetime('now', ?),
-       keepa_tokens = COALESCE(keepa_tokens, 0) + ?, last_asin = COALESCE(?, last_asin), last_match_status = COALESCE(?, last_match_status) WHERE id = ?`,
-    [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, res.keepaTokens || 0, res.asin || null, res.matchStatus || null, row.id]
+       keepa_tokens = COALESCE(keepa_tokens, 0) + ?, process_ms = COALESCE(process_ms, 0) + ?, last_asin = COALESCE(?, last_asin), last_match_status = COALESCE(?, last_match_status) WHERE id = ?`,
+    [transient ? "failed" : "done", res.code, res.error || null, `+${RECHECK_HOURS} hours`, res.keepaTokens || 0, res.processMs || 0, res.asin || null, res.matchStatus || null, row.id]
   );
 }
 
@@ -745,12 +762,14 @@ export async function processQueue(budget, ctx = {}) {
       batch.map(async (row) => {
         let res;
         const scope = { tokens: 0 };
+        const t0 = Date.now();
         try {
           res = await keepaItemScope.run(scope, () => processQueueItem(row, { ...ctx, route: row.route || null, allocClass: row.alloc_class || null }));
         } catch (e) {
           res = { code: "PROCESS_ERROR", error: String((e && e.message) || e).slice(0, 200) };
         }
         res.keepaTokens = scope.tokens;
+        res.processMs = Date.now() - t0;
         await finishItem(row, res);
         return res;
       })
