@@ -369,3 +369,26 @@ test("利益優先モード: 出品可否のクラスで枠を分けず、優先
   const done = (await db.all("SELECT offer_key FROM crawl_queue WHERE status='done' ORDER BY offer_key")).map((r) => r.offer_key);
   assert.deepEqual(done, ["apply-high", "explore-mid", "ok-low"]); // 出品申請が必要でも利益の見込みが高ければ先。出品不可は最後
 });
+
+test("実地確認で外した候補: 同じ出品が巡回で再び見つかっても候補に戻さない（在庫切れ等の失効は戻す）", async () => {
+  const db = await import("../lib/db.js");
+  await db.getSetting("x");
+  const { saveFinding } = await import("../lib/pipeline.mjs");
+  const ins = async (key) => (await db.run("INSERT INTO findings (offer_key, asin, product_name, display_category, expired_at) VALUES (?, 'B0STICKY', 'テスト', 'EXPIRED', datetime('now'))", [key])).lastId;
+  const log = (id, code) => db.run("INSERT INTO candidate_status_log (target, target_id, asin, old_status, new_status, reason_code, reason_text, decided_by, decided_at) VALUES ('findings', ?, 'B0STICKY', 'APPLY_CANDIDATE', 'EXPIRED', ?, 'テスト', 'field-check', datetime('now'))", [id, code]);
+  const args = (key) => [{ id: null }, { offerKey: key, name: "テスト", price: 1000, link: "https://example.test/x", image: "x" }, { asin: "B0STICKY", conservativeSalePrice: 5000, productUrl: "https://example.test/dp" }, { profit: 2000, rate: 40, fees: 900 }, { category: "APPLY_CANDIDATE", reasons: [] }, {}];
+  const a = await ins("sticky-mismatch");
+  await log(a, "MISMATCH");
+  const r1 = await saveFinding(...args("sticky-mismatch"));
+  assert.equal(r1.heldByFieldCheck, "MISMATCH");
+  const row1 = await db.get("SELECT display_category, expired_at FROM findings WHERE id = ?", [a]);
+  assert.equal(row1.display_category, "EXPIRED");
+  assert.ok(row1.expired_at);
+  const b = await ins("sticky-soldout");
+  await log(b, "SOLD_OUT");
+  const r2 = await saveFinding(...args("sticky-soldout"));
+  assert.equal(r2.heldByFieldCheck, undefined);
+  const row2 = await db.get("SELECT display_category, expired_at FROM findings WHERE id = ?", [b]);
+  assert.equal(row2.display_category, "APPLY_CANDIDATE");
+  assert.equal(row2.expired_at, null);
+});

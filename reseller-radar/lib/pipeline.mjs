@@ -289,7 +289,8 @@ function applyGates(it, info, verdict) {
   return gate;
 }
 
-async function saveFinding(task, it, info, verdict, gate, ctx) {
+const FIELD_STICKY = ["MISMATCH", "CONDITION", "MATCH_UNCERTAIN"];
+export async function saveFinding(task, it, info, verdict, gate, ctx) {
   const d = verdict.detail || {};
   const uc = verdict.unitCosts || null;
   const costStatus = uc
@@ -372,6 +373,15 @@ async function saveFinding(task, it, info, verdict, gate, ctx) {
     package_dims_json: info.packageDims ? JSON.stringify(info.packageDims) : null,
   };
   if (existing) {
+    // 実地確認で「商品違い・状態・一致不明」と判断して外したものは、巡回で同じ出品が再び見つかっても自動で候補に戻さない（人の判断を上書きしない）
+    const human = await get(
+      "SELECT reason_code, asin FROM candidate_status_log WHERE target = 'findings' AND target_id = ? AND decided_by = 'field-check' AND reason_code IN (" + FIELD_STICKY.map(() => "?").join(",") + ") ORDER BY id DESC LIMIT 1",
+      [existing.id, ...FIELD_STICKY]
+    );
+    if (human && (!human.asin || human.asin === info.asin)) {
+      await run("UPDATE findings SET supplier_observed_at = ?, amazon_observed_at = ? WHERE id = ?", [cols.supplier_observed_at, cols.amazon_observed_at, existing.id]);
+      return { id: existing.id, isNew: false, heldByFieldCheck: human.reason_code };
+    }
     const keys = Object.keys(cols);
     await run(
       `UPDATE findings SET ${keys.map((k) => `${k} = ?`).join(", ")}, found_at = datetime('now'), rediscovered = 1, expired_at = NULL WHERE id = ?`,
@@ -598,6 +608,7 @@ export async function processQueueItem(row, ctx = {}) {
   }
   const supply = await supplyFor(it, info);
   const saved = await saveFinding(task, it, info, verdict, gate, { ...ctx, listing, supply, preListing });
+  if (saved.heldByFieldCheck) return { code: "HELD_BY_FIELD_CHECK", findingId: saved.id, isNew: false, asin: info.asin, matchStatus: info.matchStatus };
   if (gate.category === GATE_CATEGORY.VERIFIED_PROFIT) await saveNotification(task, it, info, verdict);
   if (ctx.onSaved) await ctx.onSaved({ category: gate.category, isNew: saved.isNew, findingId: saved.id });
   return { code: `SAVED_${gate.category}`, findingId: saved.id, isNew: saved.isNew, asin: info.asin, matchStatus: info.matchStatus };
