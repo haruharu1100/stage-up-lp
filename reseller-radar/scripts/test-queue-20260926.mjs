@@ -437,3 +437,14 @@ test("まとめ売りの個数: 他の商品例でも「中身の数」と「セ
   assert.equal(extractSetCount("フライパン 9点セット 取っ手のとれる"), null);
   assert.equal(extractSetCount("ポケモンカード 拡張パック 1BOX 30パック入り"), null);
 });
+
+test("費用で外した候補（COST_OVER_CAP）: 同じ値段なら戻さず、仕入れ値が下がるか売値が5%超上がれば再判定", async () => {
+  const { changedForRejudge } = await import("../lib/pipeline.mjs");
+  const prev = { asin: "B0T", jan: "4900000000009", product_name: "タミヤ キット", buy_price: 13380, amazon_price: 18181 };
+  const it = (price) => ({ jan: prev.jan, name: prev.product_name, price });
+  assert.deepEqual(changedForRejudge(prev, it(13380), { asin: "B0T", conservativeSalePrice: 18500 }, "COST_OVER_CAP"), []);
+  assert.equal(changedForRejudge(prev, it(12000), { asin: "B0T", conservativeSalePrice: 18181 }, "COST_OVER_CAP").length, 1);
+  assert.equal(changedForRejudge(prev, it(13380), { asin: "B0T", conservativeSalePrice: 19500 }, "COST_OVER_CAP").length, 1);
+  // 商品違いで外したものは値段が変わっても戻さない
+  assert.deepEqual(changedForRejudge(prev, it(9000), { asin: "B0T", conservativeSalePrice: 30000 }, "MISMATCH"), []);
+});

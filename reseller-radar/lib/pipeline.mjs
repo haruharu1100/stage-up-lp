@@ -289,10 +289,15 @@ function applyGates(it, info, verdict) {
   return gate;
 }
 
-const FIELD_STICKY = ["MISMATCH", "CONDITION", "MATCH_UNCERTAIN"];
+const FIELD_STICKY = ["MISMATCH", "CONDITION", "MATCH_UNCERTAIN", "COST_OVER_CAP"];
 const normTitle = (x) => String(x || "").normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
-export function changedForRejudge(prev, it, info) {
+export function changedForRejudge(prev, it, info, reason = null) {
   const out = [];
+  // 費用で外したもの（COST_OVER_CAP）は、仕入れ値が下がるか売値が5%以上上がったときも再判定する
+  if (reason === "COST_OVER_CAP") {
+    if (prev.buy_price && it.price && it.price < prev.buy_price) out.push(`仕入れ値 ${prev.buy_price}→${it.price}円`);
+    if (prev.amazon_price && info.conservativeSalePrice && info.conservativeSalePrice > prev.amazon_price * 1.05) out.push(`Amazon ${prev.amazon_price}→${info.conservativeSalePrice}円`);
+  }
   if (prev.asin && info.asin && prev.asin !== info.asin) out.push(`ASIN ${prev.asin}→${info.asin}`);
   if ((prev.jan || "") !== (it.jan || "")) out.push(`JAN ${prev.jan || "なし"}→${it.jan || "なし"}`);
   if (normTitle(prev.product_name) !== normTitle(it.name)) out.push("商品名（型番・入数・状態・出品内容の表記）が変わった");
@@ -316,7 +321,7 @@ export async function saveFinding(task, it, info, verdict, gate, ctx) {
       imageUrl = (await fetchImageByAsin(info.asin)) || "";
     } catch {}
   }
-  const existing = await get("SELECT id, first_found_at, found_at, product_name, jan, asin FROM findings WHERE offer_key = ?", [it.offerKey]);
+  const existing = await get("SELECT id, first_found_at, found_at, product_name, jan, asin, buy_price, amazon_price FROM findings WHERE offer_key = ?", [it.offerKey]);
   const cols = {
     task_id: task.id,
     supplier_name: task.supplier_name || it.shopName || "",
@@ -389,7 +394,7 @@ export async function saveFinding(task, it, info, verdict, gate, ctx) {
     if (human) {
       // 再判定してよいのは、失効理由に関係する情報（ASIN・JAN・商品名＝型番/入数/状態/出品内容の表記）が変わったときだけ。
       //   価格や在庫だけが変わっても同じ商品・同じ出品条件なので戻さない。※商品ページ本文だけの変更は取得していないため検知できない
-      const changed = changedForRejudge(existing, it, info);
+      const changed = changedForRejudge(existing, it, info, human.reason_code);
       if (!changed.length) {
         await run("UPDATE findings SET supplier_observed_at = ?, amazon_observed_at = ? WHERE id = ?", [cols.supplier_observed_at, cols.amazon_observed_at, existing.id]);
         return { id: existing.id, isNew: false, heldByFieldCheck: human.reason_code };
