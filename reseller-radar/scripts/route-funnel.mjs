@@ -16,11 +16,13 @@ const S = res.A.stages;
 for (const [p, label] of [["A", "期間A 修正前"], ["B", "期間B 修正後"]]) {
   const f = res[p];
   console.log(`\n## ${label}（${f.from}〜${f.to} UTC）`);
-  console.log(`| 経路 | ${S.join(" | ")} | Keepa | 時間 | 月間利益見込み | 検算 |`);
+  console.log(`| 経路 | ${S.join(" | ")} | 費用×出品区分（購入可能の内訳） | 継続供給の軸 | Keepa | 時間 | 検算 |`);
   for (const [k, o] of Object.entries(f.routes).sort()) {
     if (o.note) { console.log(`| ${k} | ${o.note} |`); continue; }
-    console.log(`| ${k} | ${S.map((s) => o.counts[s]).join(" | ")} | ${o.keepa} | ${o.hours != null ? o.hours + "時間" : o.timeNote} | ${o.monthlyProfit}円 | ${o.monotonic ? "OK" : "NG"} |`);
+    console.log(`| ${k} | ${S.map((s) => o.counts[s]).join(" | ")} | ${JSON.stringify(o.matrix)} | ${JSON.stringify(o.supply)} | ${o.keepa} | ${o.hours != null ? o.hours + "時間" : o.timeNote} | ${o.monotonic ? "OK" : "NG"} |`);
   }
+  console.log("購入可能まで進んだ商品:");
+  for (const [k, o] of Object.entries(f.routes).sort()) for (const it of o.items || []) console.log(`  ${k}｜#${it.id} ${it.name}｜${it.cost}｜${it.listing}｜${it.supply}｜費用込み利益 ${it.費用込み利益}｜今買える数量 ${it.今買える数量}｜${it.継続の根拠}`);
   console.log("止まった段階と理由（上位）:");
   for (const [k, o] of Object.entries(f.routes).sort()) {
     if (o.note) continue;

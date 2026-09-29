@@ -496,7 +496,7 @@ test("NETSEA受け入れ: Shift_JISのCSVを読み、必須列を検査し、除
   assert.equal(w.judgeProfit({ ...n[0], shippingKnown: 1 }, { title: "サンプル 保温ボトル 500ml" }, econ).status, "UNDER_CAP");
   // 試験のまとめ: 誤一致率は目視まで未確認
   const s = w.trialSummary({ rows: 7, totalRows: 7, status: { UNDER_CAP_SHIP_PENDING: 1, OVER_CAP: 1, ATTR_MISMATCH: 1, SOLD_OUT: 1 }, keepaLookups: 2, keepaTokens: 2 });
-  assert.equal(s.誤一致率, "未確認（見本を人が目視して確定する）");
+  assert.match(s.誤一致率, /確定するものではない/);
   assert.equal(s.利益条件通過, 1);
 });
 
@@ -514,14 +514,42 @@ test("継続供給: 数量不明は月間利益0円、単発は単発利益に�
   assert.equal(shopCount(["yahoo:a:1", "yahoo:a:2", "rakuten:a:3", "yahoo:b:9"]), 3);
 });
 
-test("厳密な漏斗: 前の段階が0件なのに後ろが1件以上にならない（一致していない保存候補は利益基準通過に数えない）", async () => {
+test("厳密な漏斗: 購入可能までは順に絞り、その先は費用と出品区分を別々に記録する（費用待ちでも申請候補・出品不可が消えない）", async () => {
   const { stageOf } = await import("../lib/strict-funnel.mjs");
   const ok = { result: "SAVED_APPLY_CANDIDATE", last_match_status: "JAN_VERIFIED", f_id: 1, cat: "APPLY_CANDIDATE", profit: 3000, profit_rate: 20, roi: 30, stress_drop10_ok: 1, stress_fee500_ok: 1, in_stock: 1, listing_status: "APPROVAL_REQUIRED", unknown_costs: "inbound" };
   assert.equal(stageOf({ ...ok, last_match_status: "MODEL_UNVERIFIED" }).reached, 0); // 旧集計で「一致0・通過1」になった型
-  assert.equal(stageOf(ok).reached, 3); // 購入可能まで・費用確認待ちで止まる
+  const a = stageOf(ok);
+  assert.deepEqual([a.reached, a.cost, a.listing, a.supply], [3, "費用待ち", "申請必要", "継続未確認"]);
+  const r = stageOf({ ...ok, cat: "MANUAL_REVIEW", listing_status: "RESTRICTED" });
+  assert.deepEqual([r.reached, r.cost, r.listing], [3, "費用待ち", "出品不可"]); // 出品不可も表に残る
+  assert.equal(stageOf({ ...ok, listing_status: null }).listing, "確認不能");
+  const v = stageOf({ ...ok, cat: "VERIFIED_PROFIT", unknown_costs: null, listing_status: "ALLOWED", monthly_profit: 5000 });
+  assert.deepEqual([v.cost, v.listing, v.supply], ["費用確認済み", "出品可能", "継続供給"]);
+  assert.equal(stageOf({ ...ok, one_off: 1 }).supply, "単発");
   assert.equal(stageOf({ ...ok, expired_at: "x", status_reason_code: "MISMATCH" }).reached, 1);
   assert.equal(stageOf({ ...ok, in_stock: null }).reached, 2);
-  assert.equal(stageOf({ ...ok, cat: "VERIFIED_PROFIT", unknown_costs: null }).reached, 6);
-  assert.equal(stageOf({ ...ok, cat: "VERIFIED_PROFIT", unknown_costs: null, listing_status: "ALLOWED", monthly_profit: 5000 }).reached, 7);
   assert.equal(stageOf({ result: "STALE_PRICE" }).reached, 0);
+});
+
+test("販路条件: ネット販売可はAmazon許可の証拠にしない。商品単位の禁止は仕入れ先全体の許可より優先。根拠なしは販路条件確認待ち", async () => {
+  const { decideChannel } = await import("../lib/channel-terms.mjs");
+  const w = await import("../lib/wholesale.mjs");
+  assert.equal(decideChannel([], { jan: "4900000000011" }).status, "PENDING");
+  const wideYes = { sku: null, jan: null, kind: "SUPPLIER_REPLY", amazon: "YES", evidence: "Amazon自社出品は可" };
+  assert.equal(decideChannel([wideYes], { jan: "4900000000011" }).status, "AMAZON_OK");
+  const itemNo = { sku: null, jan: "4900000000011", kind: "PRODUCT_PAGE", amazon: "NO", evidence: "Amazon・モール販売禁止" };
+  assert.equal(decideChannel([wideYes, itemNo], { jan: "4900000000011" }).status, "AMAZON_NG");
+  assert.equal(decideChannel([wideYes, itemNo], { jan: "4900000000028" }).status, "AMAZON_OK"); // 別商品には効かない
+  assert.equal(decideChannel([{ ...wideYes, amazon: "NO", evidence: "モール販売禁止" }], { jan: "1" }).status, "AMAZON_NG");
+  // 購入推奨に上げない理由: CSVだけだと在庫数・送料・最低注文額・販路条件が不足
+  const row = w.normalizeRow(w.csvObjects("ダイレクト商品ID,商品名,JANコード,セット毎数量,セット卸額（税込）,ネット販売可\nA1,テスト,4900000000011,2,2000,可")[0], w.mapHeaders(["ダイレクト商品ID", "商品名", "JANコード", "セット毎数量", "セット卸額（税込）", "ネット販売可"]).map);
+  const b = w.purchaseBlockers(row, { status: "PENDING" });
+  for (const k of ["最低注文額", "送料", "在庫数", "Amazon販売条件"]) assert.ok(b.some((x) => x.includes(k)), k);
+  assert.ok(!b.some((x) => x.includes("税込ロット額")));
+  assert.equal(w.purchaseBlockers({ ...row, minOrder: "5000円", shippingKnown: 1, stockQty: 10 }, { status: "AMAZON_OK" }).length, 0);
+  // 見本: 利益通過は全件、他は種類ごとに抽出
+  const pools = { profit: [{ jan: "1", 卸の商品名: "a" }, { jan: "2", 卸の商品名: "b" }], ATTR_MISMATCH: Array.from({ length: 15 }, (_, i) => ({ jan: "x" + i, 卸の商品名: "m" })), PACK_MISMATCH: [], MULTI_ASIN: [], CONDITION: [], OVER_CAP: [], packWords: [] };
+  const sm = w.pickSamples(pools);
+  assert.equal(sm.filter((x) => x.抽出理由.includes("全件")).length, 2);
+  assert.equal(sm.filter((x) => x.抽出理由.includes("属性")).length, 10);
 });

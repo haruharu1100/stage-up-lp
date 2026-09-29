@@ -36,17 +36,18 @@ console.log("逆引きの入口 理由別（延べ／重複除去後）: " + ent
 console.log(Number(days) >= 7 ? "→ 7日経過。主指標/100トークンで比較する（両方0件なら0件と報告し、未測定の効果は書かない）。" : `→ 比較はあと約${(7 - Number(days)).toFixed(1)}日。`);
 process.exit(0);
 
-// ★2026-09-29 版の最終比較（10/4）: 同一集合の入れ子の漏斗を、検索経路ごとに100 Keepaトークンあたり・1時間あたりで比べる。
-//   配分は件数ではなく「費用込み利益」と「継続供給量」（継続供給できる利益商品・月間利益見込み）で決める。上の表は旧集計（参考）。
+// ★2026-09-29 版の最終比較（10/4）: 購入可能までは順に絞り、その先は費用×出品区分と継続供給を別軸で出す。
+//   検索経路ごとに100 Keepaトークンあたり・1時間あたり。配分は件数ではなく「費用込み利益」と「継続供給量」で決める。上の表は旧集計（参考）。
+//   再計算不能: 9/29 12:45 JSTより前の処理時間（記録なし）／過去の「当時の値」（キューは最新の処理結果だけを持つ）
 await computeSupplyMetrics();
 const fixAt = (await getSetting("fix_20260929_at")) || "2026-09-29 03:45:00";
-for (const [label, a, b] of [["修正前", since, fixAt], ["修正後（9/29 12:45 JST〜）", fixAt, "9999-12-31"]]) {
+for (const [label, a, b] of [["修正前（〜9/29 12:45 JST）", since, fixAt], ["修正後（9/29 12:45 JST〜）", fixAt, "9999-12-31"]]) {
   const f = await strictFunnel(a, b);
-  console.log(`\n■ 最終比較・${label}（${a}〜 UTC）段階: ${f.stages.join(" → ")}`);
+  console.log(`\n■ 最終比較・${label}（${a}〜 UTC）段階: ${f.stages.join(" → ")} → [費用×出品区分] [継続供給]`);
   for (const [k, o] of Object.entries(f.routes).sort()) {
     if (o.note) { console.log(`${k}: ${o.note}`); continue; }
-    const fmt = (m) => (m ? f.stages.slice(1).map((st) => m[st]).join("/") : "再計算不能");
-    console.log(`${k}: 件数 ${f.stages.map((st) => o.counts[st]).join("/")}｜Keepa ${o.keepa}｜時間 ${o.hours ?? o.timeNote}｜月間利益見込み ${o.monthlyProfit}円｜検算 ${o.monotonic ? "OK" : "NG"}`);
-    console.log(`   100トークンあたり(一致以降): ${fmt(o.per100Tokens)}｜1時間あたり: ${fmt(o.perHour)}`);
+    const fmt = (m) => (m ? Object.entries(m).slice(1).map(([x, v]) => `${x}${v}`).join("/") : "再計算不能");
+    console.log(`${k}: ${f.stages.map((st) => o.counts[st]).join("→")}｜${JSON.stringify(o.matrix)}｜${JSON.stringify(o.supply)}｜Keepa ${o.keepa}｜時間 ${o.hours ?? o.timeNote}｜継続供給の月間利益見込み ${o.monthlyProfit}円｜検算 ${o.monotonic ? "OK" : "NG"}`);
+    console.log(`   100トークンあたり: ${fmt(o.per100Tokens)}｜1時間あたり: ${fmt(o.perHour)}`);
   }
 }

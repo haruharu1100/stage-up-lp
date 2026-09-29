@@ -47,8 +47,9 @@ for (const f of csvs) {
   left -= r.rows;
   lines.push(`## ${path.basename(f)}（文字コード ${encoding}）`);
   if (r.missing.length) { lines.push(`**必須列が無いため中止**: ${r.missing.join("・")}`, `読めた列: ${JSON.stringify(r.map)}`, ""); console.log(lines.slice(-3).join("\n")); continue; }
-  lines.push(`列の対応: ${JSON.stringify(r.map)}`, `使わなかった列: ${r.unmapped.join("・") || "なし"}`, `判定の内訳: ${JSON.stringify(r.status)}`, `まとめ: ${JSON.stringify(trialSummary(r))}`, "", "### 見本（人が目視して誤一致を確認する）", "| JAN | 卸の商品名 | Amazon | 判定 |", "|---|---|---|---|");
-  for (const s of r.samples) lines.push(`| ${s.jan} | ${s.卸の商品名.slice(0, 50)} | ${s.amazon.slice(0, 60)} | ${s.判定} |`);
+  lines.push(`列の対応: ${JSON.stringify(r.map)}`, `使わなかった列: ${r.unmapped.join("・") || "なし"}`, `判定の内訳: ${JSON.stringify(r.status)}`, `まとめ: ${JSON.stringify(trialSummary(r))}`, "", "### 目視用の見本（利益条件を通った行は全件＋誤一致・入数違い・状態違いを見つけるための抽出）", "※見本は誤りの発見用で、全体の誤一致率を確定するものではない", "| 抽出理由 | JAN | 卸の商品名 | Amazon | 判定 | 理由 | 目視結果（一致/誤一致/入数違い/状態違い） |", "|---|---|---|---|---|---|---|");
+  for (const s of r.samples) lines.push(`| ${s.抽出理由} | ${s.jan} | ${String(s.卸の商品名).slice(0, 50)} | ${String(s.amazon).slice(0, 60)} | ${s.判定} | ${s.理由} |  |`);
+  lines.push("", "購入推奨に上げる条件: 税込ロット額・最低注文額・送料・1個原価・在庫数・Amazon販売条件（根拠あり）が全部そろった商品だけ。NETSEAのCSVには在庫数と送料の列が無いため、CSVだけでは購入推奨に上がらない", "");
   lines.push("");
 }
 fs.mkdirSync("docs", { recursive: true });

@@ -19,6 +19,7 @@ import { classifyRestrictedCategory } from "./category-filter.mjs";
 import { conditionFlags } from "./condition.mjs";
 import { classifyMatch, extractSetCount } from "./match.mjs";
 import { keepaItemScope } from "./db.js";
+import { channelRows, decideChannel } from "./channel-terms.mjs";
 
 const num = (v) => {
   if (v == null || String(v).trim() === "") return null;
@@ -45,6 +46,7 @@ const COLS = {
   shipFee: [/^個別送料$/, /^ship_fee$/, /lot_shipping/, /^送料$/],
   shipFeeType: [/個別送料設定/, /ship_fee_type/],
   deliveryTerms: [/出荷条件/, /delivery_terms/],
+  minOrder: [/最低注文/, /最小注文/, /min_order/, /minimum_order/],
   stockQty: [/在庫数/, /stock_qty/],
   soldOut: [/品切れ/, /sold_out/],
   stockStatus: [/在庫状況/, /在庫有無/, /stock_status/],
@@ -119,6 +121,8 @@ export function normalizeRow(r, map, { defaultTaxRate = 0.1, fetchedAt = null } 
     landedUnitCost: lotIncl != null ? Math.ceil((lotIncl + (ship || 0)) / lotQty) : null,
     shippingKnown: ship != null ? 1 : 0,
     deliveryTerms: String(g("deliveryTerms") || "").trim() || null,
+    // 最低注文額は専用の列があるときだけ（出荷条件の「◯円以上で送料無料」は最低注文額ではない）
+    minOrder: String(g("minOrder") || "").trim() || null,
     stockQty: num(g("stockQty")),
     stockStatus,
     inStock: soldOut === 1 ? false : soldOut === 0 ? true : stockStatus ? !/なし|切れ|欠品|^0$|×|終了/.test(stockStatus) : null,
@@ -256,6 +260,18 @@ export function screenCandidates(w, cands) {
   return { ok, dropped };
 }
 
+// 購入推奨に上げない理由（どれか1つでも不明なら上げない）。NETSEAのCSVは在庫数の列が無いので、CSVだけでは必ず「在庫数不明」が残る
+export function purchaseBlockers(w, channel) {
+  const b = [];
+  if (w.lotInclTax == null) b.push("税込ロット額が不明");
+  if (!w.minOrder) b.push("最低注文額が不明");
+  if (!w.shippingKnown) b.push("送料が不明");
+  if (w.landedUnitCost == null) b.push("1個原価が不明");
+  if (w.stockQty == null) b.push("在庫数が不明（品切れの印だけでは買える数が分からない）");
+  if (!channel || channel.status !== "AMAZON_OK") b.push("Amazon販売条件が未確認（販路条件確認待ち）");
+  return b;
+}
+
 // ⑨: 1出品分の原価と上限の比較（純粋関数）。送料不明は0円で比べるが、結果は「送料確認待ち」にする
 export function judgeProfit(w, amazon, econ) {
   const mult = unitsPerListing(w.name, amazon);
@@ -297,14 +313,19 @@ export async function importWholesale(text, { source = "generic", supplier = "",
   const token = isTest ? null : await spToken();
   const task = dry ? null : await wholesaleTask(source);
   const scope = { tokens: 0 };
+  const chCache = new Map();
+  const pools = { profit: [], ATTR_MISMATCH: [], PACK_MISMATCH: [], MULTI_ASIN: [], CONDITION: [], OVER_CAP: [], packWords: [] };
   await keepaItemScope.run(scope, async () => {
     let keepaUsed = 0;
     for (const raw of rows) {
       const w = normalizeRow(raw, map, { fetchedAt });
       const sup = w.supplier || supplier || source;
-      const terms = await get("SELECT amazon_sale, evidence FROM wholesale_supplier_terms WHERE source = ? AND supplier = ?", [source, sup]);
-      const amazonSale = terms ? terms.amazon_sale : "UNKNOWN";
+      if (!chCache.has(sup)) chCache.set(sup, await channelRows(source, sup));
+      const ch = decideChannel(chCache.get(sup), { sku: w.sku, jan: w.jan });
+      const amazonSale = ch.status === "AMAZON_NG" ? "NO" : ch.status === "AMAZON_OK" ? "CONFIRMED" : "UNKNOWN";
+      const blockers = purchaseBlockers(w, ch);
       let r = preCheck(w, { amazonSale });
+      if (r && r.status === "AMAZON_NG") r.reason = `Amazon販売禁止（${ch.evidence}）`;
       let asin = null, cands = [], listing = null, sale = null, costs = null, cap = null;
       if (!r && !token) r = { status: "SPAPI_UNAVAILABLE", reason: isTest ? "テストデータはAmazonに問い合わせない" : "SP-APIに接続できない" };
       if (!r) {
@@ -348,15 +369,21 @@ export async function importWholesale(text, { source = "generic", supplier = "",
                 listing = l.status;
                 if (l.status === "RESTRICTED") r = { ...pj, status: "NOT_LISTABLE", reason: `${pj.reason}・出品不可` };
                 else if (l.status !== "ALLOWED" && l.status !== "APPROVAL_REQUIRED") r = { ...pj, status: "LISTING_UNKNOWN", reason: `${pj.reason}・出品可否を確認できない` };
+                else if (ch.status !== "AMAZON_OK") r = { ...pj, status: "CHANNEL_PENDING", reason: `${pj.reason}・出品制限=${l.status}・販路条件確認待ち（${ch.evidence}）` };
                 else if (!dry) r = { ...pj, status: "QUEUED", reason: `${pj.reason}・出品制限=${l.status}` };
                 else r = { ...pj, reason: `${pj.reason}・出品制限=${l.status}` };
               }
-              if (out.samples.length < 30 && pj.status !== "PACK_MISMATCH") out.samples.push({ jan: w.jan, 卸の商品名: w.name, amazon: `${asin} ${info?.title || c.title}`, 判定: r.status });
+              r.amazonTitle = `${asin} ${info?.title || c.title}`;
             }
           }
         }
       }
       const status = r.status, reason = r.reason;
+      // 見本の抽出（誤一致・入数違い・状態違いを見つけるため）。利益条件を通った行は全件
+      const smp = { jan: w.jan, 卸の商品名: w.name, amazon: r.amazonTitle || (asin ? String(asin) : "―"), 判定: status, 理由: String(reason || "").slice(0, 80) };
+      if (["UNDER_CAP", "UNDER_CAP_SHIP_PENDING", "CHANNEL_PENDING", "QUEUED", "NOT_LISTABLE", "LISTING_UNKNOWN"].includes(status)) pools.profit.push(smp);
+      else if (pools[status]) pools[status].push(smp);
+      if (r.amazonTitle && /\d+\s*(個|枚|本|袋|箱|パック|セット|組|入)/.test(`${w.name} ${r.amazonTitle}`)) pools.packWords.push(smp);
       await run(
         `INSERT INTO wholesale_items (source, supplier, sku, url, jan, model, name, unit_price_ex_tax, unit_price_incl_tax, tax_rate, lot_qty, lot_price_incl_tax, lot_shipping,
            landed_unit_cost, shipping_known, stock_qty, stock_status, net_sale_allowed, asin, asin_candidates, listing_status, sale_price, costs_ex_buy, max_buy, status, reason, imported_at, batch,
@@ -372,13 +399,15 @@ export async function importWholesale(text, { source = "generic", supplier = "",
           w.stockQty, w.stockStatus, w.netSaleAllowed, asin, cands.map((c) => c.asin).join(",") || null, listing, sale, costs, cap, status, reason, batch,
           isTest, w.priceObservedAt, w.deliveryTerms, w.discountNote, w.directSend, w.outlet, amazonSale]
       );
+      await run("UPDATE wholesale_items SET channel_status = ?, channel_evidence = ?, min_order = ?, purchase_blockers = ? WHERE source = ? AND supplier = ? AND sku = ?",
+        [ch.status, ch.evidence, w.minOrder, blockers.join(" / ") || null, source, sup, w.sku]);
       out.status[status] = (out.status[status] || 0) + 1;
       if (status === "QUEUED" && enqueue) {
         const it = {
           source: "wholesale", offerKey: `wholesale:${source}:${sup}:${w.sku}`, name: w.name, price: w.landedUnitCost, jan: w.jan,
           priceSource: "WHOLESALE_CSV", priceStructured: true, link: w.url, shopName: sup, inStock: w.inStock, purchasableQty: w.stockQty,
           lotQty: w.lotQty, reverseAsin: asin, forceNew: true, observedAt: w.priceObservedAt || null,
-          wholesale: { amazonSale, priceObservedAt: w.priceObservedAt, deliveryTerms: w.deliveryTerms, discountNote: w.discountNote, shippingKnown: !!w.shippingKnown },
+          wholesale: { amazonSale, channelStatus: ch.status, blockers, priceObservedAt: w.priceObservedAt, deliveryTerms: w.deliveryTerms, discountNote: w.discountNote, shippingKnown: !!w.shippingKnown },
           shipping: w.shippingKnown ? { status: "KNOWN", amount: 0, source: "ロット送料を1個あたりの仕入れ値に按分済み" } : { status: "UNKNOWN", source: "卸データに送料なし（送料確認待ち）" },
         };
         await enqueue(task, it);
@@ -388,6 +417,21 @@ export async function importWholesale(text, { source = "generic", supplier = "",
     }
   });
   out.keepaTokens = scope.tokens;
+  out.samples = pickSamples(pools);
+  return out;
+}
+
+// 見本: 利益条件を通った行は全件＋誤一致・入数違い・状態違いを見つけるための抽出（各種類から最大10件・入数の表記がある行を優先）
+export function pickSamples(pools, perKind = 10) {
+  const out = pools.profit.map((x) => ({ ...x, 抽出理由: "利益条件を通過（全件）" }));
+  const seen = new Set(out.map((x) => x.jan + x.卸の商品名));
+  const add = (arr, why) => { let n = 0; for (const x of arr) { if (n >= perKind) break; const k = x.jan + x.卸の商品名; if (seen.has(k)) continue; seen.add(k); out.push({ ...x, 抽出理由: why }); n++; } };
+  add(pools.ATTR_MISMATCH || [], "属性の相違で除外（正しく外せたか）");
+  add(pools.PACK_MISMATCH || [], "入数が割り切れない");
+  add(pools.MULTI_ASIN || [], "同じJANに候補が複数");
+  add(pools.CONDITION || [], "状態の印で除外");
+  add(pools.packWords || [], "入数・セットの表記あり（入数違いの確認）");
+  add(pools.OVER_CAP || [], "上限超え（一致そのものの確認）");
   return out;
 }
 
@@ -397,12 +441,12 @@ export function trialSummary(out) {
   const n = (k) => s[k] || 0;
   const reached = Object.entries(s).filter(([k]) => !["NO_JAN", "SERVICE", "FOOD_OR_RESTRICTED", "LICENSE_REQUIRED", "LICENSE_AMBIGUOUS", "NET_SALE_NG", "AMAZON_NG", "SOLD_OUT", "CONDITION", "UNKNOWN_PRICE", "SPAPI_UNAVAILABLE", "NOT_ON_AMAZON"].includes(k)).reduce((a, [, v]) => a + v, 0);
   const matched = reached - n("ATTR_MISMATCH") - n("MULTI_ASIN") - n("KEEPA_BUDGET");
-  const passed = n("UNDER_CAP") + n("UNDER_CAP_SHIP_PENDING") + n("QUEUED") + n("NOT_LISTABLE") + n("LISTING_UNKNOWN");
+  const passed = n("UNDER_CAP") + n("UNDER_CAP_SHIP_PENDING") + n("CHANNEL_PENDING") + n("QUEUED") + n("NOT_LISTABLE") + n("LISTING_UNKNOWN");
   return {
     処理行: out.rows, CSV全行: out.totalRows, Amazon照合まで進んだ: reached, 属性の相違で除外: n("ATTR_MISMATCH"),
     属性相違率: reached ? Math.round((n("ATTR_MISMATCH") / reached) * 1000) / 10 + "%" : "―",
-    誤一致率: "未確認（見本を人が目視して確定する）",
+    誤一致率: "未確定（見本の目視は誤一致の発見用で、全体の誤一致率を確定するものではない）",
     一致して採算判定: matched, 利益条件通過: passed, 利益通過率: matched ? Math.round((passed / matched) * 1000) / 10 + "%" : "―",
-    送料確認待ち: n("UNDER_CAP_SHIP_PENDING"), Keepa照会: out.keepaLookups, Keepa消費トークン: out.keepaTokens,
+    送料確認待ち: n("UNDER_CAP_SHIP_PENDING"), 販路条件確認待ち: n("CHANNEL_PENDING"), Amazon販売禁止で除外: n("AMAZON_NG"), Keepa照会: out.keepaLookups, Keepa消費トークン: out.keepaTokens,
   };
 }

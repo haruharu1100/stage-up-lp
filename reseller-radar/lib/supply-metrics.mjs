@@ -44,7 +44,7 @@ export function supplyRow(f, { reappearDays = 0, shops = 0 } = {}) {
 export async function computeSupplyMetrics() {
   const day = (await get("SELECT date('now') AS d")).d;
   const rows = await all(
-    `SELECT * FROM findings WHERE expired_at IS NULL AND display_category IN ('VERIFIED_PROFIT','CONDITIONAL','APPLY_CANDIDATE')`
+    `SELECT * FROM findings WHERE expired_at IS NULL AND display_category IN ('VERIFIED_PROFIT','CONDITIONAL','APPLY_CANDIDATE','MANUAL_REVIEW')`
   );
   const out = [];
   for (const f of rows) {

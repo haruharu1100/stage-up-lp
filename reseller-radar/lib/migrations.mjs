@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 export const MIGRATIONS = [
   {
@@ -441,6 +441,29 @@ export const MIGRATIONS = [
       `INSERT OR IGNORE INTO settings (key, value) VALUES ('watch_findings', '4200,4205,4221')`,
     ],
     columns: [],
+  },
+  {
+    version: 15,
+    name: "2026-09-29 卸の販路条件（Amazon販売可否）を商品・仕入れ先ごとに根拠つきで保存／購入推奨に上げない理由",
+    sql: [
+      // CSVの「ネット販売可」はAmazon販売許可の証拠にしない。根拠は 仕入れ先の規約・商品ページの販売条件・仕入れ先の回答 の3種類だけ
+      `CREATE TABLE IF NOT EXISTS wholesale_channel_terms (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL, supplier TEXT NOT NULL,
+        sku TEXT, jan TEXT,               -- 両方NULL＝仕入れ先全体の条件
+        kind TEXT NOT NULL,               -- SUPPLIER_TERMS（仕入れ先の規約）/ PRODUCT_PAGE（商品ページの販売条件）/ SUPPLIER_REPLY（仕入れ先からの回答）
+        amazon TEXT NOT NULL,             -- YES / NO / UNKNOWN
+        evidence TEXT NOT NULL,           -- 文言の要旨（原文に近い形）
+        url TEXT, observed_at TEXT, recorded_at TEXT DEFAULT (datetime('now')), recorded_by TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_channel_terms ON wholesale_channel_terms(source, supplier)`,
+    ],
+    columns: [
+      ["wholesale_items", "channel_status", "TEXT"],     // AMAZON_OK / AMAZON_NG / PENDING（販路条件確認待ち）
+      ["wholesale_items", "channel_evidence", "TEXT"],
+      ["wholesale_items", "min_order", "TEXT"],          // 最低注文額（列または出荷条件の文章から。読めなければNULL＝不明）
+      ["wholesale_items", "purchase_blockers", "TEXT"],  // 購入推奨に上げない理由（税込ロット額・最低注文額・送料・1個原価・在庫・Amazon販売条件の不明）
+    ],
   },
 ];
 

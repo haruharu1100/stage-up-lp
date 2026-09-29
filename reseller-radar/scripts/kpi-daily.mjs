@@ -35,6 +35,12 @@ console.log(`【主指標 ${today}】再確認済み・出品可能・必要費�
 const sup = await computeSupplyMetrics();
 console.log(`【主指標・継続供給】継続供給できる利益商品 ${sup.continuingProfitItems}件 / 月間利益見込み ${sup.monthlyProfitTotal}円（1個の費用込み利益×月間仕入れ可能数×月間販売可能数・どれか不明なら0円） / 単発利益（継続に足さない）${sup.oneOffProfitTotal}円`);
 for (const x of sup.rows) console.log(`   #${x.id} ${String(x.name).slice(0, 26)}｜1回の購入数 ${x.per_order_qty ?? "不明"}｜7日の再出現 ${x.reappear_days_7d}日｜上限以下の店 ${x.shops_same_band}｜月の仕入れ可能 ${x.monthly_procurable ?? "不明"}｜月の販売可能 ${x.amazon_monthly_sellable ?? "不明"}｜費用込み利益 ${x.unit_profit_confirmed ?? "未確認"}｜月間 ${x.monthly_profit}円${x.one_off ? "｜単発" : ""}`);
+// 月100万円の進捗は実販売・実費で確認できた利益だけ（見込み・候補・利益上限は入れない）
+{
+  const m = await get(`SELECT COALESCE(SUM(total),0) AS net, COUNT(*) AS n FROM sales_ledger WHERE posted_on >= date('now','start of month')`);
+  const c = await get(`SELECT COALESCE(SUM(qty*unit_cost + COALESCE(shipping,0) + COALESCE(other_cost,0)),0) AS cost, COUNT(*) AS n FROM purchases WHERE purchased_on >= date('now','start of month')`);
+  console.log(`【月100万円の確定進捗（実販売・実費のみ・今月）】Amazon入金額(手数料差引後) ${m.net}円（${m.n}行）−仕入れ実費 ${c.cost}円（${c.n}行）＝ ${m.net - c.cost}円${m.n || c.n ? "" : "（実販売・実仕入れの記録なし＝0円）"}`);
+}
 const watchIds = String((await getSetting("watch_findings")) || "").split(",").map(Number).filter(Boolean);
 if (watchIds.length) {
   const w = await watchChanges(watchIds);

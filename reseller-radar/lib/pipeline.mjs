@@ -586,7 +586,8 @@ export async function processQueueItem(row, ctx = {}) {
   // 卸データ: 仕入れ先のAmazon販売可否・価格の取得時刻・送料と注文条件が確認できるまで「再確認済み」にしない
   if (row.route === "WHOLESALE" && it.wholesale && gate.category === GATE_CATEGORY.VERIFIED_PROFIT) {
     const miss = [];
-    if (it.wholesale.amazonSale !== "CONFIRMED") miss.push("仕入れ先のAmazon販売可否が未確認（ネット販売可だけでは決めない）");
+    if (it.wholesale.channelStatus !== "AMAZON_OK" && it.wholesale.amazonSale !== "CONFIRMED") miss.push("販路条件確認待ち（Amazon販売可否の根拠なし・ネット販売可だけでは決めない）");
+    for (const b of it.wholesale.blockers || []) if (!miss.includes(b)) miss.push(b);
     if (!it.wholesale.priceObservedAt) miss.push("卸価格の取得時刻が不明");
     if (!it.wholesale.shippingKnown || it.wholesale.deliveryTerms) miss.push("送料・注文条件が未確定");
     if (miss.length) { gate.category = GATE_CATEGORY.CONDITIONAL; gate.isDeal = 0; gate.reasons = [...(gate.reasons || []), ...miss]; }
