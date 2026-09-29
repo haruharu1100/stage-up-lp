@@ -4,6 +4,7 @@
 import { computeKpiForDay, todayJst } from "../lib/kpi.mjs";
 import { all, get, getSetting } from "../lib/db.js";
 import { reverifyFinding } from "../lib/reverify.mjs";
+import { computeSupplyMetrics, watchChanges } from "../lib/supply-metrics.mjs";
 
 const today = todayJst();
 const yesterday = todayJst(new Date(Date.now() - 24 * 3600 * 1000));
@@ -30,6 +31,15 @@ console.log(`本日の再確認 ${active.length}件: ${JSON.stringify(rvCount)}`
 const rp = JSON.parse(cur.report_json);
 // ★報告の並びは固定（2026-09-26 本人指定）。先頭は主指標。0件なら0件と出す。
 console.log(`【主指標 ${today}】再確認済み・出品可能・必要費用を反映済みの新規利益商品: ${rp.newVerifiedCandidates}件`);
+// ★2026-09-29 継続供給を主指標に追加（数量不明は月間利益0円・単発は別枠・候補数や利益上限を成果にしない）
+const sup = await computeSupplyMetrics();
+console.log(`【主指標・継続供給】継続供給できる利益商品 ${sup.continuingProfitItems}件 / 月間利益見込み ${sup.monthlyProfitTotal}円（1個の費用込み利益×月間仕入れ可能数×月間販売可能数・どれか不明なら0円） / 単発利益（継続に足さない）${sup.oneOffProfitTotal}円`);
+for (const x of sup.rows) console.log(`   #${x.id} ${String(x.name).slice(0, 26)}｜1回の購入数 ${x.per_order_qty ?? "不明"}｜7日の再出現 ${x.reappear_days_7d}日｜上限以下の店 ${x.shops_same_band}｜月の仕入れ可能 ${x.monthly_procurable ?? "不明"}｜月の販売可能 ${x.amazon_monthly_sellable ?? "不明"}｜費用込み利益 ${x.unit_profit_confirmed ?? "未確認"}｜月間 ${x.monthly_profit}円${x.one_off ? "｜単発" : ""}`);
+const watchIds = String((await getSetting("watch_findings")) || "").split(",").map(Number).filter(Boolean);
+if (watchIds.length) {
+  const w = await watchChanges(watchIds);
+  console.log(`【監視対象（変化があった時だけ再確認）】${w.map((x) => `#${x.id} ${x.needRecheck ? "要再確認: " + x.changes.join("・") : "変化なし"}`).join(" / ")}`);
+}
 console.log(`【キュー】流入 ${rp.newInflow}件（うち初登場 ${rp.firstSeenInflow ?? "-"}件） − 処理 ${rp.processed}件 = 差 ${rp.inflowMinusProcessed >= 0 ? "+" : ""}${rp.inflowMinusProcessed}件 / 期限切れ（価格が24時間より古い） ${rp.queueStaled}件 / 残り ${rp.queueRemaining}件`);
 console.log(`【候補の失効】当日失効 ${rp.candidatesExpired}件・失効率 ${rp.candidateExpiryRate ?? "-"}% / 再確認で買える状態のまま ${rp.buyableRatio ?? "-"}%（再確認${rp.reverified}件・利益商品の数ではない）`);
 console.log(`【出品申請が必要な商品（商品一致・価格確認済みで利益基準に届く・利益確定や購入推奨ではない）】${rp.applyCandidates ?? 0}件（うち本日新規 ${rp.newApplyCandidates ?? 0}件）`);

@@ -14,6 +14,11 @@ import { lookupByAsin } from "./amazon.js";
 import { getConfirmedFees } from "./spapi-fees.mjs";
 import { maxBuyPrice } from "./breakeven.mjs";
 import { isServiceListing } from "./service-listing.mjs";
+import { licenseCheck } from "./license-filter.mjs";
+import { classifyRestrictedCategory } from "./category-filter.mjs";
+import { conditionFlags } from "./condition.mjs";
+import { classifyMatch, extractSetCount } from "./match.mjs";
+import { keepaItemScope } from "./db.js";
 
 const num = (v) => {
   if (v == null || String(v).trim() === "") return null;
@@ -161,101 +166,243 @@ async function wholesaleTask(source) {
   return t;
 }
 
-// 取り込み本体。dry=true なら上限比較まで行いキューには入れない
-export async function importWholesale(text, { source = "generic", supplier = "", batch = null, dry = false, enqueue, keepaMaxItems = 50, test = false, fetchedAt = null } = {}) {
+// ---------------------------------------------------------------------
+// 2026-09-29 NETSEA実データの受け入れ（本人がCSV/ZIPを渡したら1回の操作で最後まで）
+//   ①形式・文字コード・必須列 → ②食品・飲料・免許/資格が必要な商品を除外 → ③ネット販売不可・Amazon販売不可・品切れを除外
+//   → ④JANがある新品だけ → ⑤税込ロット総額・ロット数・送料から1個原価 → ⑥送料不明は0円にせず「送料確認待ち」
+//   → ⑦JANでAmazon商品を特定 → ⑧入数・型番・容量・色・サイズ・世代の相違を確認 → ⑨Amazon価格と手数料で利益判定
+//   → ⑩利益条件を通った後で出品制限を確認
+// ---------------------------------------------------------------------
+
+// 文字コード: UTF-8（BOMあり/なし）ならそのまま、UTF-8として壊れていれば Shift_JIS（NETSEAのCSVはShift_JISの場合がある）
+export function decodeCsvBuffer(buf) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return { text: buf.subarray(3).toString("utf8"), encoding: "UTF-8(BOM)" };
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(buf), encoding: "UTF-8" };
+  } catch {
+    return { text: new TextDecoder("shift_jis").decode(buf), encoding: "Shift_JIS" };
+  }
+}
+
+// 必須列: JAN・商品名・価格（ロット税込/税抜 または 単価）。NETSEAは「セット毎数量」も必須
+export function checkRequiredColumns(map, source = "netsea") {
+  const missing = [];
+  if (!map.jan) missing.push("JANコード");
+  if (!map.name) missing.push("商品名");
+  if (!map.lotInclTax && !map.lotExTax && !map.unitInclTax && !map.unitExTax) missing.push("卸価格（セット卸額 または 卸価格単価）");
+  if (source === "netsea" && !map.lotQty) missing.push("セット毎数量");
+  return missing;
+}
+
+// Amazonの1出品分に必要な仕入れ個数（Amazonが「N個セット」なら N個）。割り切れない・読めないときは null
+export function unitsPerListing(supplierName, amazon) {
+  const amzSet = extractSetCount(amazon.title || "") || (amazon.numberOfItems > 1 ? amazon.numberOfItems : null) || (amazon.packageQuantity > 1 ? amazon.packageQuantity : null) || 1;
+  const supSet = extractSetCount(supplierName || "") || 1;
+  if (amzSet === supSet) return 1;
+  return amzSet % supSet === 0 ? amzSet / supSet : null;
+}
+
+// ①〜⑥: Amazonに問い合わせる前の判定（純粋関数・テスト可能）
+export function preCheck(w, { amazonSale = "UNKNOWN" } = {}) {
+  if (!w.jan) return { status: "NO_JAN", reason: "JANが無い（最初の検証はJANがある新品だけ）" };
+  if (isServiceListing(w.name)) return { status: "SERVICE", reason: "商品ではない出品" };
+  const food = classifyRestrictedCategory({ title: w.name });
+  if (food.excluded) return { status: "FOOD_OR_RESTRICTED", reason: food.reason };
+  const lic = licenseCheck({ name: w.name });
+  if (lic.level === "EXCLUDE") return { status: "LICENSE_REQUIRED", reason: lic.reason };
+  if (lic.level === "AMBIGUOUS") return { status: "LICENSE_AMBIGUOUS", reason: `確認待ち: ${lic.reason}` };
+  if (w.netSaleAllowed === 0) return { status: "NET_SALE_NG", reason: "卸側でネット販売不可" };
+  if (amazonSale === "NO") return { status: "AMAZON_NG", reason: "仕入れ先がAmazon販売不可" };
+  if (w.inStock === false) return { status: "SOLD_OUT", reason: "品切れ" };
+  if (w.outlet || conditionFlags(w.name).length) return { status: "CONDITION", reason: "新品でない可能性（アウトレット印・訳あり等）" };
+  if (w.landedUnitCost == null) return { status: "UNKNOWN_PRICE", reason: "卸価格の列が読めない" };
+  return null;
+}
+
+// 卸データの照合だけで使う量の比較（容量ml/L・重さg/kg・電池mAh・中身の枚数/個数）。
+//   巡回（楽天・Yahoo!）の一致判定は10/4の比較が終わるまで変えないため、ここだけに置く
+export function measureConflicts(a, b) {
+  const nf = (t) => String(t || "").normalize("NFKC").toLowerCase();
+  const pick = (t, re, f = (n) => n) => [...nf(t).matchAll(re)].map((m) => Math.round(f(parseFloat(m[1]), m[2]) * 100) / 100);
+  const kinds = [
+    ["容量", /(\d+(?:\.\d+)?)\s*(ml|l|リットル)(?![a-z])/g, (n, u) => (u === "ml" ? n : n * 1000)],
+    ["重さ", /(\d+(?:\.\d+)?)\s*(kg|g)(?![a-z])/g, (n, u) => (u === "kg" ? n * 1000 : n)],
+    ["電池容量", /(\d+(?:\.\d+)?)\s*(mah)/g],
+    ["中身の数", /(\d+)\s*(枚|個|本|粒|包|袋)\s*(?:入|入り)/g],
+  ];
+  const out = [];
+  for (const [label, re, f] of kinds) {
+    const x = pick(a, re, f), y = pick(b, re, f);
+    if (x.length && y.length && !x.some((v) => y.includes(v))) out.push(`${label}（${x.join("/")} ↔ ${y.join("/")}）`);
+  }
+  return out;
+}
+
+// ⑧: Amazon候補ごとに、食品・免許の再確認と属性の相違（入数・型番・容量・色・サイズ・世代）を確認（純粋関数）
+export function screenCandidates(w, cands) {
+  const ok = [], dropped = [];
+  for (const c of cands) {
+    const food = classifyRestrictedCategory({ title: w.name, amazonTitle: c.title, categoryTree: c.categoryTree || [] });
+    if (food.excluded) { dropped.push({ asin: c.asin, why: food.reason }); continue; }
+    const lic = licenseCheck({ name: w.name, amazonTitle: c.title, categoryTree: c.categoryTree || [] });
+    if (lic.level !== "OK") { dropped.push({ asin: c.asin, why: `免許・資格: ${lic.reason}` }); continue; }
+    // JANは同じなので、JANを渡さずに名前同士で比べ、属性の食い違い（HARD CONFLICT）だけを見る
+    const m = classifyMatch({ supplierName: w.name, supplierModel: w.model, amazonTitle: c.title });
+    if (m.status === "CONFLICT") { dropped.push({ asin: c.asin, why: `属性の相違: ${m.reason}` }); continue; }
+    const mc = measureConflicts([w.name, w.model].filter(Boolean).join(" "), c.title);
+    if (mc.length) { dropped.push({ asin: c.asin, why: `属性の相違: ${mc.join("・")}` }); continue; }
+    ok.push(c);
+  }
+  return { ok, dropped };
+}
+
+// ⑨: 1出品分の原価と上限の比較（純粋関数）。送料不明は0円で比べるが、結果は「送料確認待ち」にする
+export function judgeProfit(w, amazon, econ) {
+  const mult = unitsPerListing(w.name, amazon);
+  if (mult == null) return { status: "PACK_MISMATCH", reason: "入数が割り切れず、何個でAmazonの1出品分になるか決められない" };
+  const cost = w.landedUnitCost * mult;
+  const cap = maxBuyPrice(econ.sale_price, econ.costs_ex_buy);
+  if (cap == null) return { status: "UNKNOWN_PRICE", reason: "Amazon価格または手数料が取れない" };
+  if (cost > cap) return { status: "OVER_CAP", reason: `1出品分の原価${cost}円（${mult}個）> 上限${cap}円${w.shippingKnown ? "" : "（送料不明のため送料なしで比べても超過）"}`, cost, cap, mult };
+  return { status: w.shippingKnown ? "UNDER_CAP" : "UNDER_CAP_SHIP_PENDING", reason: `1出品分の原価${cost}円（${mult}個）≦ 上限${cap}円${w.shippingKnown ? "" : "・送料確認待ち"}`, cost, cap, mult };
+}
+
+async function catalogByJan(token, jan) {
+  const q = new URLSearchParams({ identifiers: jan, identifiersType: "JAN", marketplaceIds: "A1VC38T7YXB528", includedData: "summaries,classifications" });
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(`https://sellingpartnerapi-fe.amazon.com/catalog/2022-04-01/items?${q}`, { headers: { "x-amz-access-token": token } });
+    if (r.status === 429) { await new Promise((s) => setTimeout(s, 2000)); continue; }
+    if (r.status !== 200) return null;
+    const j = await r.json();
+    return (j.items || []).map((x) => ({
+      asin: x.asin, title: x.summaries?.[0]?.itemName || "", brand: x.summaries?.[0]?.brand || null,
+      categoryTree: (x.classifications?.[0]?.classifications || []).map((c) => c.displayName).filter(Boolean),
+    }));
+  }
+  return null;
+}
+
+// 取り込み本体。dry=true なら判定まで行いキューには入れない。limit: 先頭から何行だけ処理するか（試験は1,000行以内）
+export async function importWholesale(text, { source = "generic", supplier = "", batch = null, dry = false, enqueue, keepaMaxItems = 50, test = false, fetchedAt = null, limit = 0 } = {}) {
   // テスト用データは実績に混ぜない（is_test=1・キューへ入れない・集計から除外）
   const isTest = test || source === "selftest" ? 1 : 0;
   if (isTest) dry = true;
-  const rows = csvObjects(text);
+  let rows = csvObjects(text);
+  const totalRows = rows.length;
+  if (limit > 0) rows = rows.slice(0, limit);
   const { map, unmapped } = mapHeaders(rows.length ? Object.keys(rows[0]) : []);
-  const token = await spToken();
+  const missing = checkRequiredColumns(map, source);
+  const out = { rows: rows.length, totalRows, map, unmapped, missing, status: {}, keepaLookups: 0, keepaTokens: 0, queued: 0, samples: [] };
+  if (missing.length) return out; // 必須列が無い＝何もせず止める
+  const token = isTest ? null : await spToken();
   const task = dry ? null : await wholesaleTask(source);
-  const out = { rows: rows.length, map, unmapped, status: {}, keepaLookups: 0, queued: 0 };
-  let keepaUsed = 0;
-  for (const raw of rows) {
-    const w = normalizeRow(raw, map, { fetchedAt });
-    const sup = w.supplier || supplier || source;
-    const terms = await get("SELECT amazon_sale, evidence FROM wholesale_supplier_terms WHERE source = ? AND supplier = ?", [source, sup]);
-    const amazonSale = terms ? terms.amazon_sale : "UNKNOWN";
-    let status = null, reason = null, asin = null, cands = [], listing = null, sale = null, costs = null, cap = null;
-    if (!w.jan) { status = "NO_JAN"; reason = "JANが無い（型番だけでは確実な一致にしない）"; }
-    else if (isServiceListing(w.name)) { status = "SERVICE"; reason = "商品ではない出品"; }
-    else if (w.netSaleAllowed === 0) { status = "NET_SALE_NG"; reason = "卸側でネット販売不可"; }
-    else if (amazonSale === "NO") { status = "AMAZON_NG"; reason = `仕入れ先がAmazon販売不可（${terms?.evidence || "根拠記録あり"}）`; }
-    else if (w.outlet) { status = "CONDITION"; reason = "アウトレットの印（状態の確認が必要）"; }
-    else if (w.inStock === false) { status = "SOLD_OUT"; reason = "品切れ"; }
-    else if (w.landedUnitCost == null) { status = "UNKNOWN_PRICE"; reason = "卸価格の列が読めない"; }
-    else if (!token) { status = "SPAPI_UNAVAILABLE"; reason = "SP-APIに接続できない"; }
-    else {
-      cands = (await asinsByJan(token, w.jan)) || [];
-      await new Promise((s) => setTimeout(s, 550));
-      if (!cands.length) { status = "NOT_ON_AMAZON"; reason = "JANでAmazon商品が見つからない"; }
-      else {
-        const allowed = [];
-        const sts = [];
-        for (const c of cands) {
-          const l = await listingFor(c.asin, c.brand);
-          sts.push(`${c.asin}:${l.status}`);
-          // ★2026-09-28 本人方針: 出品申請が必要なASINも利益を調べる（出品不可・確認不能だけ外す）
-          if (l.status === "ALLOWED" || l.status === "APPROVAL_REQUIRED") allowed.push({ ...c, listing: l.status });
-        }
-        listing = sts.join(",");
-        if (!allowed.length) { status = "NOT_LISTABLE"; reason = `出品不可または確認不能（${cands.length}件のASIN）`; }
-        else if (allowed.length > 1) { status = "MULTI_ASIN"; reason = `同じJANに出品可能なASINが${allowed.length}件（どれに出すか人の確認が必要）`; asin = allowed.map((a) => a.asin).join(","); }
+  const scope = { tokens: 0 };
+  await keepaItemScope.run(scope, async () => {
+    let keepaUsed = 0;
+    for (const raw of rows) {
+      const w = normalizeRow(raw, map, { fetchedAt });
+      const sup = w.supplier || supplier || source;
+      const terms = await get("SELECT amazon_sale, evidence FROM wholesale_supplier_terms WHERE source = ? AND supplier = ?", [source, sup]);
+      const amazonSale = terms ? terms.amazon_sale : "UNKNOWN";
+      let r = preCheck(w, { amazonSale });
+      let asin = null, cands = [], listing = null, sale = null, costs = null, cap = null;
+      if (!r && !token) r = { status: "SPAPI_UNAVAILABLE", reason: isTest ? "テストデータはAmazonに問い合わせない" : "SP-APIに接続できない" };
+      if (!r) {
+        cands = (await catalogByJan(token, w.jan)) || [];
+        await new Promise((s) => setTimeout(s, 550));
+        if (!cands.length) r = { status: "NOT_ON_AMAZON", reason: "JANでAmazon商品が見つからない" };
         else {
-          asin = allowed[0].asin;
-          let e = await get("SELECT sale_price, costs_ex_buy FROM asin_economics WHERE asin = ? AND julianday('now') - julianday(observed_at) <= 1", [asin]);
-          if (!e) {
-            if (keepaUsed >= keepaMaxItems) { status = "KEEPA_BUDGET"; reason = "この取り込みで使うKeepaの上限に達した"; }
+          const sc = screenCandidates(w, cands);
+          if (!sc.ok.length) r = { status: sc.dropped.some((d) => /属性/.test(d.why)) ? "ATTR_MISMATCH" : "FOOD_OR_RESTRICTED", reason: sc.dropped.map((d) => `${d.asin}: ${d.why}`).join(" / ") };
+          else if (sc.ok.length > 1) { r = { status: "MULTI_ASIN", reason: `同じJANに候補が${sc.ok.length}件（どれに出すか人の確認が必要）` }; asin = sc.ok.map((a) => a.asin).join(","); }
+          else {
+            const c = sc.ok[0];
+            asin = c.asin;
+            let e = await get("SELECT sale_price, costs_ex_buy FROM asin_economics WHERE asin = ? AND julianday('now') - julianday(observed_at) <= 1", [asin]);
+            let info = null;
+            if (keepaUsed >= keepaMaxItems) r = { status: "KEEPA_BUDGET", reason: "この取り込みで使うKeepaの上限に達した" };
             else {
               keepaUsed++;
-              const info = await lookupByAsin(asin);
+              info = await lookupByAsin(asin);
               out.keepaLookups++;
-              if (info && info.conservativeSalePrice) {
+              if (!e && info && info.conservativeSalePrice) {
                 const cf = await getConfirmedFees(asin, info.conservativeSalePrice, "FBA");
                 const ref = cf && cf.referralFee != null ? cf.referralFee : info.keepaReferralRate != null ? Math.round(info.conservativeSalePrice * info.keepaReferralRate) : null;
                 const fba = cf && cf.fbaFee != null ? cf.fbaFee : info.keepaFbaFee ?? null;
                 if (ref != null && fba != null) e = { sale_price: info.conservativeSalePrice, costs_ex_buy: ref + fba };
               }
-              if (!e && !status) { status = "UNKNOWN_PRICE"; reason = "Amazon価格または手数料が取れない"; }
+              if (info && (info.categoryTree || []).length) {
+                const again = screenCandidates(w, [{ ...c, title: info.title || c.title, categoryTree: info.categoryTree }]);
+                if (!again.ok.length) r = { status: /属性/.test(again.dropped[0].why) ? "ATTR_MISMATCH" : "FOOD_OR_RESTRICTED", reason: again.dropped[0].why };
+              }
             }
-          }
-          if (e) {
-            sale = e.sale_price; costs = e.costs_ex_buy; cap = maxBuyPrice(sale, costs);
-            if (w.landedUnitCost > cap) { status = "OVER_CAP"; reason = `1個あたり${w.landedUnitCost}円 > 上限${cap}円${w.shippingKnown ? "" : "（送料不明のため送料なしで比較）"}`; }
-            else status = dry ? "UNDER_CAP" : "QUEUED";
+            if (!r && !e) r = { status: "UNKNOWN_PRICE", reason: "Amazon価格または手数料が取れない" };
+            if (!r) {
+              sale = e.sale_price; costs = e.costs_ex_buy;
+              const pj = judgeProfit(w, { title: info?.title || c.title, numberOfItems: info?.numberOfItems, packageQuantity: info?.packageQuantity }, e);
+              cap = pj.cap ?? null;
+              r = pj;
+              // ⑩ 利益条件を通ったものだけ出品制限を確認する
+              if (pj.status.startsWith("UNDER_CAP")) {
+                const l = await listingFor(asin, c.brand);
+                listing = l.status;
+                if (l.status === "RESTRICTED") r = { ...pj, status: "NOT_LISTABLE", reason: `${pj.reason}・出品不可` };
+                else if (l.status !== "ALLOWED" && l.status !== "APPROVAL_REQUIRED") r = { ...pj, status: "LISTING_UNKNOWN", reason: `${pj.reason}・出品可否を確認できない` };
+                else if (!dry) r = { ...pj, status: "QUEUED", reason: `${pj.reason}・出品制限=${l.status}` };
+                else r = { ...pj, reason: `${pj.reason}・出品制限=${l.status}` };
+              }
+              if (out.samples.length < 30 && pj.status !== "PACK_MISMATCH") out.samples.push({ jan: w.jan, 卸の商品名: w.name, amazon: `${asin} ${info?.title || c.title}`, 判定: r.status });
+            }
           }
         }
       }
+      const status = r.status, reason = r.reason;
+      await run(
+        `INSERT INTO wholesale_items (source, supplier, sku, url, jan, model, name, unit_price_ex_tax, unit_price_incl_tax, tax_rate, lot_qty, lot_price_incl_tax, lot_shipping,
+           landed_unit_cost, shipping_known, stock_qty, stock_status, net_sale_allowed, asin, asin_candidates, listing_status, sale_price, costs_ex_buy, max_buy, status, reason, imported_at, batch,
+           is_test, price_observed_at, delivery_terms, discount_note, direct_send, outlet, amazon_sale)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?,?)
+         ON CONFLICT(source, supplier, sku) DO UPDATE SET url=excluded.url, jan=excluded.jan, model=excluded.model, name=excluded.name, unit_price_ex_tax=excluded.unit_price_ex_tax,
+           unit_price_incl_tax=excluded.unit_price_incl_tax, tax_rate=excluded.tax_rate, lot_qty=excluded.lot_qty, lot_price_incl_tax=excluded.lot_price_incl_tax, lot_shipping=excluded.lot_shipping,
+           landed_unit_cost=excluded.landed_unit_cost, shipping_known=excluded.shipping_known, stock_qty=excluded.stock_qty, stock_status=excluded.stock_status, net_sale_allowed=excluded.net_sale_allowed,
+           asin=excluded.asin, asin_candidates=excluded.asin_candidates, listing_status=excluded.listing_status, sale_price=excluded.sale_price, costs_ex_buy=excluded.costs_ex_buy, max_buy=excluded.max_buy,
+           status=excluded.status, reason=excluded.reason, imported_at=excluded.imported_at, batch=excluded.batch, is_test=excluded.is_test, price_observed_at=excluded.price_observed_at,
+           delivery_terms=excluded.delivery_terms, discount_note=excluded.discount_note, direct_send=excluded.direct_send, outlet=excluded.outlet, amazon_sale=excluded.amazon_sale`,
+        [source, sup, w.sku, w.url, w.jan, w.model, w.name, w.unitExTax, w.unitInclTax, w.taxRate, w.lotQty, w.lotInclTax, w.lotShipping, w.landedUnitCost, w.shippingKnown,
+          w.stockQty, w.stockStatus, w.netSaleAllowed, asin, cands.map((c) => c.asin).join(",") || null, listing, sale, costs, cap, status, reason, batch,
+          isTest, w.priceObservedAt, w.deliveryTerms, w.discountNote, w.directSend, w.outlet, amazonSale]
+      );
+      out.status[status] = (out.status[status] || 0) + 1;
+      if (status === "QUEUED" && enqueue) {
+        const it = {
+          source: "wholesale", offerKey: `wholesale:${source}:${sup}:${w.sku}`, name: w.name, price: w.landedUnitCost, jan: w.jan,
+          priceSource: "WHOLESALE_CSV", priceStructured: true, link: w.url, shopName: sup, inStock: w.inStock, purchasableQty: w.stockQty,
+          lotQty: w.lotQty, reverseAsin: asin, forceNew: true, observedAt: w.priceObservedAt || null,
+          wholesale: { amazonSale, priceObservedAt: w.priceObservedAt, deliveryTerms: w.deliveryTerms, discountNote: w.discountNote, shippingKnown: !!w.shippingKnown },
+          shipping: w.shippingKnown ? { status: "KNOWN", amount: 0, source: "ロット送料を1個あたりの仕入れ値に按分済み" } : { status: "UNKNOWN", source: "卸データに送料なし（送料確認待ち）" },
+        };
+        await enqueue(task, it);
+        await run(`UPDATE crawl_queue SET route = 'WHOLESALE', alloc_class = 'WHOLESALE', alloc_basis = 'ASIN', reverse_asin = ?, priority = COALESCE(priority,0) + 60 WHERE offer_key = ?`, [asin, it.offerKey]);
+        out.queued++;
+      }
     }
-    await run(
-      `INSERT INTO wholesale_items (source, supplier, sku, url, jan, model, name, unit_price_ex_tax, unit_price_incl_tax, tax_rate, lot_qty, lot_price_incl_tax, lot_shipping,
-         landed_unit_cost, shipping_known, stock_qty, stock_status, net_sale_allowed, asin, asin_candidates, listing_status, sale_price, costs_ex_buy, max_buy, status, reason, imported_at, batch,
-         is_test, price_observed_at, delivery_terms, discount_note, direct_send, outlet, amazon_sale)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?,?)
-       ON CONFLICT(source, supplier, sku) DO UPDATE SET url=excluded.url, jan=excluded.jan, model=excluded.model, name=excluded.name, unit_price_ex_tax=excluded.unit_price_ex_tax,
-         unit_price_incl_tax=excluded.unit_price_incl_tax, tax_rate=excluded.tax_rate, lot_qty=excluded.lot_qty, lot_price_incl_tax=excluded.lot_price_incl_tax, lot_shipping=excluded.lot_shipping,
-         landed_unit_cost=excluded.landed_unit_cost, shipping_known=excluded.shipping_known, stock_qty=excluded.stock_qty, stock_status=excluded.stock_status, net_sale_allowed=excluded.net_sale_allowed,
-         asin=excluded.asin, asin_candidates=excluded.asin_candidates, listing_status=excluded.listing_status, sale_price=excluded.sale_price, costs_ex_buy=excluded.costs_ex_buy, max_buy=excluded.max_buy,
-         status=excluded.status, reason=excluded.reason, imported_at=excluded.imported_at, batch=excluded.batch, is_test=excluded.is_test, price_observed_at=excluded.price_observed_at,
-         delivery_terms=excluded.delivery_terms, discount_note=excluded.discount_note, direct_send=excluded.direct_send, outlet=excluded.outlet, amazon_sale=excluded.amazon_sale`,
-      [source, sup, w.sku, w.url, w.jan, w.model, w.name, w.unitExTax, w.unitInclTax, w.taxRate, w.lotQty, w.lotInclTax, w.lotShipping, w.landedUnitCost, w.shippingKnown,
-        w.stockQty, w.stockStatus, w.netSaleAllowed, asin, cands.map((c) => c.asin).join(",") || null, listing, sale, costs, cap, status, reason, batch,
-        isTest, w.priceObservedAt, w.deliveryTerms, w.discountNote, w.directSend, w.outlet, amazonSale]
-    );
-    out.status[status] = (out.status[status] || 0) + 1;
-    if (status === "QUEUED" && enqueue) {
-      const it = {
-        source: "wholesale", offerKey: `wholesale:${source}:${sup}:${w.sku}`, name: w.name, price: w.landedUnitCost, jan: w.jan,
-        priceSource: "WHOLESALE_CSV", priceStructured: true, link: w.url, shopName: sup, inStock: w.inStock, purchasableQty: w.stockQty,
-        lotQty: w.lotQty, reverseAsin: asin, forceNew: true, observedAt: w.priceObservedAt || null,
-        wholesale: { amazonSale, priceObservedAt: w.priceObservedAt, deliveryTerms: w.deliveryTerms, discountNote: w.discountNote, shippingKnown: !!w.shippingKnown },
-        shipping: w.shippingKnown ? { status: "KNOWN", amount: 0, source: "ロット送料を1個あたりの仕入れ値に按分済み" } : { status: "UNKNOWN", source: "卸データに送料なし" },
-      };
-      await enqueue(task, it);
-      await run(`UPDATE crawl_queue SET route = 'WHOLESALE', alloc_class = 'WHOLESALE', alloc_basis = 'ASIN', reverse_asin = ?, priority = COALESCE(priority,0) + 60 WHERE offer_key = ?`, [asin, it.offerKey]);
-      out.queued++;
-    }
-  }
+  });
+  out.keepaTokens = scope.tokens;
   return out;
+}
+
+// 試験結果のまとめ（誤一致率は人が見本を目視するまで「未確認」）
+export function trialSummary(out) {
+  const s = out.status;
+  const n = (k) => s[k] || 0;
+  const reached = Object.entries(s).filter(([k]) => !["NO_JAN", "SERVICE", "FOOD_OR_RESTRICTED", "LICENSE_REQUIRED", "LICENSE_AMBIGUOUS", "NET_SALE_NG", "AMAZON_NG", "SOLD_OUT", "CONDITION", "UNKNOWN_PRICE", "SPAPI_UNAVAILABLE", "NOT_ON_AMAZON"].includes(k)).reduce((a, [, v]) => a + v, 0);
+  const matched = reached - n("ATTR_MISMATCH") - n("MULTI_ASIN") - n("KEEPA_BUDGET");
+  const passed = n("UNDER_CAP") + n("UNDER_CAP_SHIP_PENDING") + n("QUEUED") + n("NOT_LISTABLE") + n("LISTING_UNKNOWN");
+  return {
+    処理行: out.rows, CSV全行: out.totalRows, Amazon照合まで進んだ: reached, 属性の相違で除外: n("ATTR_MISMATCH"),
+    属性相違率: reached ? Math.round((n("ATTR_MISMATCH") / reached) * 1000) / 10 + "%" : "―",
+    誤一致率: "未確認（見本を人が目視して確定する）",
+    一致して採算判定: matched, 利益条件通過: passed, 利益通過率: matched ? Math.round((passed / matched) * 1000) / 10 + "%" : "―",
+    送料確認待ち: n("UNDER_CAP_SHIP_PENDING"), Keepa照会: out.keepaLookups, Keepa消費トークン: out.keepaTokens,
+  };
 }

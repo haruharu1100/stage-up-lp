@@ -6,7 +6,7 @@
 //   データの巻き戻しが必要なときは ~/backups/reseller-radar/turso-*.db から復元する。
 // =====================================================================
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 export const MIGRATIONS = [
   {
@@ -413,6 +413,34 @@ export const MIGRATIONS = [
     columns: [
       ["crawl_queue", "process_ms", "INTEGER"], // 1件の照合にかかった時間（ミリ秒・再試行分は足し込み）
     ],
+  },
+  {
+    version: 14,
+    name: "2026-09-29 継続供給の指標（利益候補ごと・1日1行）と比較条件の固定",
+    sql: [
+      `CREATE TABLE IF NOT EXISTS supply_metrics (
+        finding_id INTEGER NOT NULL,
+        day TEXT NOT NULL,
+        computed_at TEXT DEFAULT (datetime('now')),
+        asin TEXT, jan TEXT, offer_key TEXT,
+        per_order_qty INTEGER,          -- 1回に購入できる数量（不明はNULL）
+        reappear_days_7d INTEGER,       -- 直近7日で在庫ありとして見えた日数（継続供給の証明ではない）
+        shops_same_band INTEGER,        -- 同じJANを仕入れ上限以下・在庫ありで見た店舗数（直近7日）
+        monthly_procurable INTEGER,     -- 月間仕入れ可能数量（根拠が無ければNULL）
+        amazon_monthly_sellable INTEGER,-- Amazonで現実的に売れる月間数量（販売実績が無ければNULL）
+        unit_profit_confirmed INTEGER,  -- 1個あたりの費用込み利益（費用が全部確認できた時だけ）
+        monthly_profit INTEGER,         -- 月間利益見込み（数量不明は0）
+        one_off INTEGER DEFAULT 0,      -- 単発（在庫処分1点など）＝継続利益に足さない
+        one_off_profit INTEGER,         -- 単発利益（費用込みで確定した時だけ）
+        buy_price INTEGER, amazon_price INTEGER, in_stock INTEGER, name_hash TEXT, -- 監視（変化があった時だけ再確認）
+        basis TEXT,
+        PRIMARY KEY (finding_id, day)
+      )`,
+      // 10/4の比較終了まで、検索配分・利益基準・採用価格の基準は変えない（誤商品・計算不具合の修正だけ・修正時刻で前後を分ける）
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('compare_frozen_until', '2026-10-04 03:00:00')`,
+      `INSERT OR IGNORE INTO settings (key, value) VALUES ('watch_findings', '4200,4205,4221')`,
+    ],
+    columns: [],
   },
 ];
 

@@ -2,6 +2,8 @@
 //   同じKeepa消費量で比べるため100トークンあたりを併記。古いキューの消化件数や保存数は成果にしない。
 import { getSetting, all } from "../lib/db.js";
 import { computeMethodMetrics, computeFunnel } from "../lib/kpi.mjs";
+import { strictFunnel } from "../lib/strict-funnel.mjs";
+import { computeSupplyMetrics } from "../lib/supply-metrics.mjs";
 const pf = (f) => {
   console.log("【段階別の歩留まり（同じKeepa消費量あたり＝100トークンあたりを併記）】方法|取得商品数|Keepa|処理|①正確な一致|②仕入れ上限以下(上限不明)|③今も買える|④出品可能|⑤費用確認済み(費用確認待ち＝判定不能)|⑥主指標|100トークンあたり ①/②/③/④/⑤/⑥");
   for (const o of Object.values(f || {})) {
@@ -33,3 +35,18 @@ const ent = await all(`SELECT reason, SUM(times) AS gross, COUNT(*) AS uniq FROM
 console.log("逆引きの入口 理由別（延べ／重複除去後）: " + ent.map((r) => `${r.reason} ${r.gross}/${r.uniq}`).join("・") + "（記録は9/28 14時以降。それより前は延べのみ）");
 console.log(Number(days) >= 7 ? "→ 7日経過。主指標/100トークンで比較する（両方0件なら0件と報告し、未測定の効果は書かない）。" : `→ 比較はあと約${(7 - Number(days)).toFixed(1)}日。`);
 process.exit(0);
+
+// ★2026-09-29 版の最終比較（10/4）: 同一集合の入れ子の漏斗を、検索経路ごとに100 Keepaトークンあたり・1時間あたりで比べる。
+//   配分は件数ではなく「費用込み利益」と「継続供給量」（継続供給できる利益商品・月間利益見込み）で決める。上の表は旧集計（参考）。
+await computeSupplyMetrics();
+const fixAt = (await getSetting("fix_20260929_at")) || "2026-09-29 03:45:00";
+for (const [label, a, b] of [["修正前", since, fixAt], ["修正後（9/29 12:45 JST〜）", fixAt, "9999-12-31"]]) {
+  const f = await strictFunnel(a, b);
+  console.log(`\n■ 最終比較・${label}（${a}〜 UTC）段階: ${f.stages.join(" → ")}`);
+  for (const [k, o] of Object.entries(f.routes).sort()) {
+    if (o.note) { console.log(`${k}: ${o.note}`); continue; }
+    const fmt = (m) => (m ? f.stages.slice(1).map((st) => m[st]).join("/") : "再計算不能");
+    console.log(`${k}: 件数 ${f.stages.map((st) => o.counts[st]).join("/")}｜Keepa ${o.keepa}｜時間 ${o.hours ?? o.timeNote}｜月間利益見込み ${o.monthlyProfit}円｜検算 ${o.monotonic ? "OK" : "NG"}`);
+    console.log(`   100トークンあたり(一致以降): ${fmt(o.per100Tokens)}｜1時間あたり: ${fmt(o.perHour)}`);
+  }
+}

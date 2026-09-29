@@ -448,3 +448,80 @@ test("費用で外した候補（COST_OVER_CAP）: 同じ値段なら戻さず�
   // 商品違いで外したものは値段が変わっても戻さない
   assert.deepEqual(changedForRejudge(prev, it(9000), { asin: "B0T", conservativeSalePrice: 30000 }, "MISMATCH"), []);
 });
+
+test("NETSEA受け入れ: Shift_JISのCSVを読み、必須列を検査し、除外→1個原価→送料確認待ち→属性相違→利益→出品制限の順に判定", async () => {
+  const w = await import("../lib/wholesale.mjs");
+  // 文字コード: Shift_JIS（「あ」=0x82A0）とUTF-8(BOM)
+  assert.equal(w.decodeCsvBuffer(Buffer.from([0x82, 0xa0])).encoding, "Shift_JIS");
+  assert.equal(w.decodeCsvBuffer(Buffer.from([0xef, 0xbb, 0xbf, 0x41])).text, "A");
+  const csv = [
+    "ダイレクト商品ID,商品名,JANコード,セット毎数量,セット卸額（税込）,税率区分,品切れ,ネット販売可,出荷条件",
+    "A1,サンプル 保温ボトル 500ml ブラック,4900000000011,6,6600,0,,可,",
+    "A2,サンプル 緑茶 ペットボトル 500ml×24本,4900000000028,1,2000,1,,可,",
+    "A3,サンプル 保温ボトル 350ml,4900000000035,1,1000,0,Y,可,",
+    "A4,サンプル マグ,4900000000042,1,1000,0,,不可,",
+    "A5,サンプル 訳あり マグ,4900000000059,1,1000,0,,可,",
+    "A6,サンプル ボトル JANなし,,1,1000,0,,可,",
+    "A7,サンプル 医薬品 かぜ薬,4900000000066,1,1000,0,,可,",
+  ].join("\n");
+  const rows = w.csvObjects(csv);
+  const { map } = w.mapHeaders(Object.keys(rows[0]));
+  assert.deepEqual(w.checkRequiredColumns(map, "netsea"), []);
+  assert.deepEqual(w.checkRequiredColumns(w.mapHeaders(["商品名", "JANコード"]).map, "netsea").length, 2);
+  const n = rows.map((r) => w.normalizeRow(r, map));
+  assert.equal(n[0].landedUnitCost, 1100); // 6,600円÷6個
+  assert.equal(n[0].shippingKnown, 0); // 送料の列なし＝不明（0円にしない）
+  assert.equal(w.preCheck(n[0]), null);
+  // 食品は商品名だけでは決めきれない場合があるので、Amazonの分類（SP-API/Keepa）でも必ず外す
+  assert.equal(w.screenCandidates(n[1], [{ asin: "B0T", title: "サンプル 緑茶 500ml×24本", categoryTree: ["食品・飲料・お酒", "水・ソフトドリンク", "お茶飲料"] }]).ok.length, 0);
+  assert.equal(w.preCheck({ ...n[1], name: "サンプル プロテイン ホエイ 1kg" }).status, "FOOD_OR_RESTRICTED");
+  assert.equal(w.preCheck(n[2]).status, "SOLD_OUT");
+  assert.equal(w.preCheck(n[3]).status, "NET_SALE_NG");
+  assert.equal(w.preCheck(n[4]).status, "CONDITION");
+  assert.equal(w.preCheck(n[5]).status, "NO_JAN");
+  assert.ok(["LICENSE_REQUIRED", "FOOD_OR_RESTRICTED"].includes(w.preCheck(n[6]).status));
+  assert.equal(w.preCheck(n[0], { amazonSale: "NO" }).status, "AMAZON_NG");
+  // 属性の相違（容量違い）は外す
+  const sc = w.screenCandidates(n[0], [{ asin: "B0A", title: "サンプル 保温ボトル 500ml ブラック" }, { asin: "B0B", title: "サンプル 保温ボトル 1000ml ブラック" }]);
+  assert.deepEqual(sc.ok.map((c) => c.asin), ["B0A"]);
+  assert.deepEqual(w.measureConflicts("マスク 50枚入", "マスク 30枚入り"), ["中身の数（50 ↔ 30）"]);
+  assert.deepEqual(w.measureConflicts("洗剤 1.5L", "洗剤 1500ml 詰替"), []);
+  assert.equal(w.measureConflicts("モバイルバッテリー 10000mAh", "モバイルバッテリー 20000mAh").length, 1);
+  // 利益: Amazonが3個セットなら3個分で比較。送料不明は通過しても「送料確認待ち」
+  const econ = { sale_price: 5000, costs_ex_buy: 1500 }; // 上限は約2,000円
+  assert.equal(w.judgeProfit(n[0], { title: "サンプル 保温ボトル 500ml" }, econ).status, "UNDER_CAP_SHIP_PENDING");
+  const three = w.judgeProfit(n[0], { title: "サンプル 保温ボトル 500ml 3個セット" }, econ);
+  assert.equal(three.mult, 3);
+  assert.equal(three.status, "OVER_CAP");
+  assert.equal(w.judgeProfit({ ...n[0], shippingKnown: 1 }, { title: "サンプル 保温ボトル 500ml" }, econ).status, "UNDER_CAP");
+  // 試験のまとめ: 誤一致率は目視まで未確認
+  const s = w.trialSummary({ rows: 7, totalRows: 7, status: { UNDER_CAP_SHIP_PENDING: 1, OVER_CAP: 1, ATTR_MISMATCH: 1, SOLD_OUT: 1 }, keepaLookups: 2, keepaTokens: 2 });
+  assert.equal(s.誤一致率, "未確認（見本を人が目視して確定する）");
+  assert.equal(s.利益条件通過, 1);
+});
+
+test("継続供給: 数量不明は月間利益0円、単発は単発利益に分ける、費用未確認は費用込み利益なし", async () => {
+  const { supplyRow, shopCount } = await import("../lib/supply-metrics.mjs");
+  const base = { display_category: "VERIFIED_PROFIT", unknown_costs: null, expired_at: null, profit: 3000, supply_type: "REPEAT" };
+  assert.equal(supplyRow(base).monthly_profit, 0); // 数量不明
+  assert.equal(supplyRow({ ...base, monthly_procurable_evidence: 20, monthly_sellable_evidence: 10 }).monthly_profit, 30000);
+  const one = supplyRow({ ...base, supply_type: "ONE_OFF", monthly_procurable_evidence: 20, monthly_sellable_evidence: 10 });
+  assert.equal(one.monthly_profit, 0);
+  assert.equal(one.one_off_profit, 3000);
+  const apply = supplyRow({ ...base, display_category: "APPLY_CANDIDATE", unknown_costs: "inbound" });
+  assert.equal(apply.unit_profit_confirmed, null);
+  assert.equal(apply.monthly_profit, 0);
+  assert.equal(shopCount(["yahoo:a:1", "yahoo:a:2", "rakuten:a:3", "yahoo:b:9"]), 3);
+});
+
+test("厳密な漏斗: 前の段階が0件なのに後ろが1件以上にならない（一致していない保存候補は利益基準通過に数えない）", async () => {
+  const { stageOf } = await import("../lib/strict-funnel.mjs");
+  const ok = { result: "SAVED_APPLY_CANDIDATE", last_match_status: "JAN_VERIFIED", f_id: 1, cat: "APPLY_CANDIDATE", profit: 3000, profit_rate: 20, roi: 30, stress_drop10_ok: 1, stress_fee500_ok: 1, in_stock: 1, listing_status: "APPROVAL_REQUIRED", unknown_costs: "inbound" };
+  assert.equal(stageOf({ ...ok, last_match_status: "MODEL_UNVERIFIED" }).reached, 0); // 旧集計で「一致0・通過1」になった型
+  assert.equal(stageOf(ok).reached, 3); // 購入可能まで・費用確認待ちで止まる
+  assert.equal(stageOf({ ...ok, expired_at: "x", status_reason_code: "MISMATCH" }).reached, 1);
+  assert.equal(stageOf({ ...ok, in_stock: null }).reached, 2);
+  assert.equal(stageOf({ ...ok, cat: "VERIFIED_PROFIT", unknown_costs: null }).reached, 6);
+  assert.equal(stageOf({ ...ok, cat: "VERIFIED_PROFIT", unknown_costs: null, listing_status: "ALLOWED", monthly_profit: 5000 }).reached, 7);
+  assert.equal(stageOf({ result: "STALE_PRICE" }).reached, 0);
+});
