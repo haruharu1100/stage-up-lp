@@ -3,6 +3,7 @@ import { classifyMatch, classifyJanMatch, priceRatioSanity, extractPackCount, AU
 import { analyzePrice, computeConservativeSalePrice } from "./price-risk.mjs";
 import { calculateProfit, keepaFeesFrom } from "./profit.mjs";
 import { packageDims } from "./breakeven.mjs";
+import { amazonProvider, spLookupByJan, spSearchByTerm, spLookupByAsin, spFetchImageByAsin } from "./amazon-spapi.mjs";
 
 async function getKey() {
   // ★2026-09-25: Keepaキーは公開DBに置かない。Macの secrets.env（環境変数 KEEPA_KEY）だけから読む。
@@ -174,6 +175,7 @@ function parseProduct(product) {
 
 // Keepa（domain=5 = Amazon.co.jp）でJAN（バーコード）から商品を照合する
 export async function lookupByJan(jan) {
+  if ((await amazonProvider()) === "spapi") return spLookupByJan(jan); // Keepa契約切れ対応: 切替点はこの4関数だけ
   const cacheKey = `jan:${jan}`;
   const cached = await getKeepaCache(cacheKey);
   if (cached !== undefined) return cached; // 前回の照合結果を再利用（null=見つからずも含む）
@@ -409,6 +411,7 @@ export async function searchCandidatesByName(name) {
 }
 
 async function searchCandidatesByTerm(term, cacheKey) {
+  if ((await amazonProvider()) === "spapi") return spSearchByTerm(term, cacheKey);
   const cached = await getKeepaCache(cacheKey);
   if (cached !== undefined) return Array.isArray(cached) ? cached : [];
 
@@ -502,6 +505,7 @@ export function selectBestCandidate(item, list) {
 // ASINからAmazonの商品画像URLだけを取り直す（画像が無い候補だけ・1トークン）。
 export async function fetchImageByAsin(asin) {
   if (!asin) return null;
+  if ((await amazonProvider()) === "spapi") return spFetchImageByAsin(asin);
   const cacheKey = `img2:${asin}`;
   const cached = await getKeepaCache(cacheKey);
   if (cached !== undefined) return cached;
@@ -518,6 +522,7 @@ export async function fetchImageByAsin(asin) {
 // ASINで最新の商品情報を取る（再確認用。6時間キャッシュを共有）。
 export async function lookupByAsin(asin, { fresh = false } = {}) {
   if (!asin) return null;
+  if ((await amazonProvider()) === "spapi") return spLookupByAsin(asin, { fresh });
   const cacheKey = `asin:${asin}`;
   if (!fresh) {
     const cached = await getKeepaCache(cacheKey);

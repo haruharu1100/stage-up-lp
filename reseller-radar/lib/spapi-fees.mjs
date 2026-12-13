@@ -21,7 +21,7 @@
 import { getSetting } from "./db.js";
 
 // 日本(FE=極東リージョン)の既定。marketplaceId は Amazon.co.jp。
-const REGION_ENDPOINT = {
+export const REGION_ENDPOINT = {
   JP: { host: "https://sellingpartnerapi-fe.amazon.com", marketplaceId: "A1VC38T7YXB528", currency: "JPY" },
   US: { host: "https://sellingpartnerapi-na.amazon.com", marketplaceId: "ATVPDKIKX0DER", currency: "USD" },
   EU: { host: "https://sellingpartnerapi-eu.amazon.com", marketplaceId: "A1F83G8C2ARO7P", currency: "GBP" },
@@ -61,7 +61,7 @@ async function fetchWithTimeout(url, opts = {}, ms = 10000) {
 }
 
 // LWA refresh_token → access_token（1時間有効・期限まで再利用）。
-async function getAccessToken(cfg) {
+export async function getAccessToken(cfg) {
   const now = Date.now();
   if (_token.value && now < _token.expiresAt - 60000) return _token.value; // 期限1分前まで再利用
   const body = new URLSearchParams({

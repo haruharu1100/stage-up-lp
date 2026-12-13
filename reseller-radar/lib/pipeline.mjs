@@ -20,6 +20,7 @@ import { fetchAndExtractDirect, enrichIdentifiers, isNewPurchasable } from "./cr
 import { lookupProduct, judge, fetchImageByAsin, amazonPackCount } from "./amazon.js";
 import { extractPackCount, extractSetCount, AUTO_ELIGIBLE_STATUSES as AUTO_ELIGIBLE } from "./match.mjs";
 import { getConfirmedFees } from "./spapi-fees.mjs";
+import { amazonProvider } from "./amazon-spapi.mjs";
 import { listingFor, classifyQueueItem, reclassifyPending } from "./listing-cache.mjs";
 import { slotPattern, FALLBACK, DEFAULT_SHARES } from "./brand.mjs";
 import { classifySupply, expectedMonthlySales } from "./supply.mjs";
@@ -70,6 +71,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── Keepa残量（/token は無料）──
 export async function keepaTokensLeft() {
+  // 照合先が SP-API のときは Keepa のトークン下限ガードを使わない（null=下限を見ない）
+  if ((await amazonProvider()) === "spapi") return null;
   try {
     const key = (process.env.KEEPA_KEY || "").trim();
     if (!key) return null;
@@ -82,6 +85,13 @@ export async function keepaTokensLeft() {
   } catch {
     return null;
   }
+}
+
+// 市場に動きが無いか（保存しない商品か）。Keepa: 30日のランキング下落回数が0/欠損。
+// SP-API: rankDrops30 が無いので「salesRank が現在ある」で代用（順位のしきい値は設けない）。
+export async function noMarketActivity(info) {
+  if ((await amazonProvider()) === "spapi") return info.salesRank == null;
+  return !info.rankDrops30 || info.rankDrops30 < 1;
 }
 
 // ── 予算 ──
@@ -604,7 +614,8 @@ export async function processQueueItem(row, ctx = {}) {
   }
   if (gate.category === GATE_CATEGORY.EXCLUDED) return { code: "EXCLUDED", asin: info.asin, matchStatus: info.matchStatus, reasons: gate.reasons, error: `除外理由: ${(gate.reasons || []).join(" / ")}（ASIN ${info.asin}・販売${info.conservativeSalePrice}円・利益${verdict.profit}円）`.slice(0, 300) };
   // 市場で30日間ランキングが一度も動いていない商品は保存しない（販売数ではなく「動きがない」の目安）
-  if (!info.rankDrops30 || info.rankDrops30 < 1) return { code: "NO_MARKET_ACTIVITY", asin: info.asin, matchStatus: info.matchStatus };
+  //   SP-API照合のときは rankDrops30 が無いので「ランキングが現在ある」で代用（しきい値は設けない。Keepa指標と同一視しない）
+  if (await noMarketActivity(info)) return { code: "NO_MARKET_ACTIVITY", asin: info.asin, matchStatus: info.matchStatus };
   // 出品できるか（2026-09-26）: 再確認済み利益候補は「出品可能」が確認できたものだけ。
   //   許可が必要・制限あり → 要確認へ / 確認できない → 条件付き止まり（出品できる扱いにしない）
   // 再確認済み利益候補にする直前は、出品制限をキャッシュを使わず確認し直す（2026-09-27）

@@ -465,6 +465,22 @@ export const MIGRATIONS = [
       ["wholesale_items", "purchase_blockers", "TEXT"],  // 購入推奨に上げない理由（税込ロット額・最低注文額・送料・1個原価・在庫・Amazon販売条件の不明）
     ],
   },
+  {
+    version: 16,
+    name: "2026-12-14 Amazon順位・Buy Box価格の履歴（SP-API照合用・追加のみ）",
+    sql: [
+      // 照合のたびに1行（同じASINは6時間に1行まで）。貯めるだけで判定には使わない
+      `CREATE TABLE IF NOT EXISTS amazon_rank_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        asin TEXT NOT NULL,
+        observed_at TEXT NOT NULL DEFAULT (datetime('now')),
+        sales_rank INTEGER, rank_category TEXT,
+        price_buybox INTEGER, offers_new INTEGER
+      )`,
+      `CREATE INDEX IF NOT EXISTS ix_rank_history_asin ON amazon_rank_history(asin, observed_at)`,
+    ],
+    columns: [],
+  },
 ];
 
 // db.js から呼ばれる。client は @libsql/client、hasColumn(table,col) を渡す。

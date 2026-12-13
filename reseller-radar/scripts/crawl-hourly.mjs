@@ -10,13 +10,14 @@
 import { runPipeline, createBudget, queueStats } from "../lib/pipeline.mjs";
 import { reportWorkerStatus } from "../lib/worker-status.mjs";
 import { computeKpiForDay } from "../lib/kpi.mjs";
+import { amazonProvider } from "../lib/amazon-spapi.mjs";
 
 const MAX_MS = parseInt(process.env.CRAWL_MAX_MS || String(170 * 60 * 1000), 10); // 3時間間隔の巡回をほぼ連続で回し、Keepaの補充を無駄にしない
 const TOKEN_FLOOR = parseInt(process.env.KEEPA_TOKEN_FLOOR || "40", 10);
 const ts = () => new Date().toLocaleString("ja-JP", { hour12: false });
 
 const q0 = await queueStats();
-console.log(`==== ${ts()} 自動巡回 開始（予算 ${Math.round(MAX_MS / 60000)}分 / Keepa下限${TOKEN_FLOOR} / 未処理キュー${q0.pending}件）====`);
+console.log(`==== ${ts()} 自動巡回 開始（予算 ${Math.round(MAX_MS / 60000)}分 / ${(await amazonProvider()) === "spapi" ? "照合先 SP-API（トークン下限なし）" : `Keepa下限${TOKEN_FLOOR}`} / 未処理キュー${q0.pending}件）====`);
 await reportWorkerStatus({ state: "crawl-running" }).catch(() => {});
 const budget = createBudget({ maxMs: MAX_MS, tokenFloor: TOKEN_FLOOR, waitForTokens: true });
 let lastLog = 0;
