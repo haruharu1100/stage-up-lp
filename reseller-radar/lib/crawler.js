@@ -14,6 +14,7 @@ import { isCatalogHistoryEnabled, recordOfferObservation } from "./product-catal
 import { planExploration, dropSoldOutFindings } from "./explore-routes.mjs";
 import { ensureAbTestStarted } from "./ab-test.mjs";
 import { getConfirmedFees } from "./spapi-fees.mjs";
+import { amazonProvider } from "./amazon-spapi.mjs";
 import { createSearchBudget, shouldStop, recordTaskDone } from "./search-budget.mjs";
 import {
   createRunMetrics,
@@ -28,6 +29,16 @@ import {
 //   判定しており、tasks表の amount_min/rate_min 等は現状“表示には使われていない”。
 //   この事実を計測にも刻んで、後から「どの基準で選ばれた結果か」を追えるようにする。
 const RESOLVED_PROFIT_POLICY = "PROFIT_CONFIG:min1500/rate10/roi15";
+
+// 旧経路は Keepa 専用（keepaTokensLeft・rankDrops30 を前提）。照合先が SP-API のときは理由を立てて止める。
+// 静かに全件を MONTHLY_SALES_LOW で捨てる状態を残さない（2026-12-14）。
+export const LEGACY_SPAPI_STOP = "LEGACY_NOT_SUPPORTED_SPAPI";
+export const LEGACY_SPAPI_REASON = "旧経路は spapi 未対応（amazon_provider=keepa のときだけ使える）";
+async function legacyBlockedBySpapi() {
+  if ((await amazonProvider()) !== "spapi") return false;
+  console.warn(`[crawler] ${LEGACY_SPAPI_REASON}。この実行は何も処理せず止めました。`);
+  return true;
+}
 
 // Keepa残トークンを読む（/token は無料＝トークンを消費しない）。失敗時は null。
 // 巡回1回の実消費（概算）を計測するためだけに使う。取得不可でも巡回は止めない。
@@ -916,6 +927,7 @@ export function extractFromHtml(html, url, supplier) {
 }
 
 export async function runTask(taskId) {
+  if (await legacyBlockedBySpapi()) return { extracted: 0, matched: 0, notified: 0, errors: [LEGACY_SPAPI_REASON], stopReason: LEGACY_SPAPI_STOP };
   const task = await get(
     `SELECT t.*, s.name AS supplier_name, s.base_url,
             s.selector_item, s.selector_name, s.selector_price,
@@ -1358,6 +1370,7 @@ async function loadTaskWithSupplier(taskId) {
 
 // 巡回を開始する：ページを取得して商品を抽出し、進捗ジョブを作る。前回結果は消す。
 export async function startCrawlJob(taskId) {
+  if (await legacyBlockedBySpapi()) return { error: LEGACY_SPAPI_REASON, stopReason: LEGACY_SPAPI_STOP };
   const task = await loadTaskWithSupplier(taskId);
   if (!task) return { error: "タスクが見つかりません。" };
 
@@ -1414,6 +1427,7 @@ export async function startCrawlJob(taskId) {
 // 巡回の続きを進める：時間内（約45秒）だけ照合し、途中で必ず返す。
 // フロントは done になるまでこれを繰り返し呼ぶ。
 export async function stepCrawlJob(jobId) {
+  if (await legacyBlockedBySpapi()) return { error: LEGACY_SPAPI_REASON, stopReason: LEGACY_SPAPI_STOP };
   const job = await get("SELECT * FROM crawl_jobs WHERE id = ?", [jobId]);
   if (!job) return { error: "巡回ジョブが見つかりません。もう一度巡回してください。" };
 
@@ -1695,6 +1709,7 @@ export async function listEnabledSearchTasks() {
 
 export async function runEnabledTasksOnce(onProgress, options = {}) {
   const { skipPaid = true, budgetLimits = {} } = options;
+  if (await legacyBlockedBySpapi()) return { totals: { total: 0, done: 0, extracted: 0, matched: 0, saved: 0, notified: 0 }, summary: [], explore: null, budgetStop: LEGACY_SPAPI_STOP, error: LEGACY_SPAPI_REASON };
   const tasks = await listEnabledSearchTasks();
   const totals = { total: tasks.length, done: 0, extracted: 0, matched: 0, saved: 0, notified: 0 };
   const summary = [];

@@ -248,3 +248,111 @@ test("10. 同じASINを6時間以内に2回引いても amazon_rank_history は1
     assert.equal(await get("SELECT cache_key FROM keepa_cache WHERE cache_key = ?", ["asin:B07Q2WW8FM"]), null);
   } finally { unstub(); clearKeys(); }
 });
+
+// ── 差し戻し1回目（2026-12-14）の追加テスト ───────────────────
+const pipeline = await import("../lib/pipeline.mjs");
+const { run } = await import("../lib/db.js");
+async function enqueue(offerKey) {
+  const payload = { name: "タニタ 体組成計 BC-768 ホワイト", jan: "4904785041790", price: 5000, condition: "new", forceNew: true, inStock: true, source: "rakuten_api" };
+  await run("INSERT INTO crawl_queue (offer_key, source, payload_json, price, status, attempts) VALUES (?, 'rakuten_api', ?, 5000, 'pending', 0)", [offerKey, JSON.stringify(payload)]);
+  return get("SELECT * FROM crawl_queue WHERE offer_key = ?", [offerKey]);
+}
+
+test("11. 鍵なし・spapi・キュー1件 → pending のまま戻り attempts は増えず、巡回は理由つきで止まる", async () => {
+  stubAll(); clearKeys(); await clearCache();
+  try {
+    await run("DELETE FROM crawl_queue");
+    await setSetting("amazon_provider", "spapi");
+    const row = await enqueue("test:nokey:1");
+    const budget = pipeline.createBudget({ maxMs: 60000, waitForTokens: false });
+    const out = await pipeline.processQueue(budget);
+    assert.equal(out.stopReason, "SPAPI_NOT_CONFIGURED");
+    const after = await get("SELECT status, attempts, result, last_error FROM crawl_queue WHERE id = ?", [row.id]);
+    assert.equal(after.status, "pending");
+    assert.equal(after.attempts, 0);
+    assert.equal(after.result, null);
+    assert.match(after.last_error, /SPAPI_NOT_CONFIGURED/);
+    // 3回巡回しても failed に落ちない
+    for (let i = 0; i < 3; i++) await pipeline.processQueue(pipeline.createBudget({ maxMs: 60000 }));
+    const again = await get("SELECT status, attempts FROM crawl_queue WHERE id = ?", [row.id]);
+    assert.equal(again.status, "pending");
+    assert.equal(again.attempts, 0);
+    assert.equal(calls.filter((c) => c.kind === "keepa").length, 0);
+  } finally { unstub(); await run("DELETE FROM crawl_queue"); }
+});
+
+test("12. SPAPI_RATE_LIMITED は KEEPA_RATE_LIMIT と誤表示されない（e.code で分ける）", async () => {
+  stubAll(); setKeys(); await clearCache();
+  try {
+    await setSetting("amazon_provider", "spapi");
+    await run("DELETE FROM crawl_queue");
+    const row = await enqueue("test:429:1");
+    catalogStatuses = [429, 429, 429, 429];
+    const res = await pipeline.processQueueItem(row, { skipEconomics: true });
+    assert.equal(res.code, "SPAPI_RATE_LIMITED");
+  } finally { unstub(); clearKeys(); await run("DELETE FROM crawl_queue"); }
+});
+
+test("13. 旧経路 crawler.js は spapi のとき理由つきで止まり、何も処理しない（MONTHLY_SALES_LOW に落とさない）", async () => {
+  stubAll(); setKeys();
+  try {
+    await setSetting("amazon_provider", "spapi");
+    const crawler = await import("../lib/crawler.js");
+    const a = await crawler.runTask(1);
+    assert.equal(a.stopReason, crawler.LEGACY_SPAPI_STOP);
+    assert.equal(a.extracted, 0);
+    assert.match(a.errors[0], /旧経路は spapi 未対応/);
+    const b = await crawler.runEnabledTasksOnce();
+    assert.equal(b.budgetStop, crawler.LEGACY_SPAPI_STOP);
+    assert.equal(b.totals.total, 0);
+    assert.equal((await crawler.startCrawlJob(1)).stopReason, crawler.LEGACY_SPAPI_STOP);
+    assert.equal((await crawler.stepCrawlJob(1)).stopReason, crawler.LEGACY_SPAPI_STOP);
+    assert.ok(logs.some((l) => l.includes("旧経路は spapi 未対応"))); // ログに残る
+    assert.equal(calls.length, 0); // SP-API・Keepa のどちらにも通信していない
+    // keepa のときは止めない（従来どおり先へ進む＝タスク無しの応答になる）
+    await setSetting("amazon_provider", "keepa");
+    const c = await crawler.runTask(999999);
+    assert.notEqual(c.stopReason, crawler.LEGACY_SPAPI_STOP);
+  } finally { unstub(); clearKeys(); }
+});
+
+test("14. 同じASINを3並行で記録しても amazon_rank_history は1行", async () => {
+  await clearCache();
+  const rec = { salesRank: 57, rankCategory: "x", priceBuybox: 7498, offersNew: 25 };
+  const rs = await Promise.all([1, 2, 3].map(() => sp.recordRankHistory("B0CONCURR1", rec)));
+  assert.equal(rs.filter(Boolean).length, 1);
+  assert.equal((await all("SELECT id FROM amazon_rank_history WHERE asin = 'B0CONCURR1'")).length, 1);
+});
+
+test("15. 時計を巻き戻しても待ちは上限（間隔の5倍）を超えない", async () => {
+  stubAll(); setKeys(); await clearCache();
+  try {
+    await setSetting("amazon_provider", "spapi");
+    vt = 10 * 3600 * 1000;
+    await amazon.lookupByJan("4900000000101");
+    vt = 9 * 3600 * 1000; // 1時間巻き戻す
+    calls.length = 0;
+    await amazon.lookupByJan("4900000000118");
+    const maxSleep = Math.max(0, ...calls.filter((c) => c.kind === "sleep").map((c) => c.ms));
+    assert.ok(maxSleep <= 5 * sp.MIN_GAP_MS.price, `最大の待ち ${maxSleep}ms`);
+  } finally { unstub(); clearKeys(); }
+});
+
+test("16. 壊れた応答（HTML等）で本文がエラー文・ログに出ない", async () => {
+  stubAll(); setKeys(); await clearCache();
+  try {
+    await setSetting("amazon_provider", "spapi");
+    const orig = globalThis.fetch;
+    globalThis.fetch = async (url, o) => String(url).includes("/catalog/")
+      ? new Response("<html>SECRETXYZ " + SECRET + "</html>", { status: 200 })
+      : orig(url, o);
+    let err;
+    try { await amazon.lookupByJan("4900000000125"); } catch (e) { err = e; }
+    assert.ok(err);
+    assert.equal(err.code, "SPAPI_BAD_RESPONSE");
+    for (const bad of ["SECRETXYZ", SECRET, "<html>"]) {
+      assert.ok(!(err.message + err.stack).includes(bad), bad);
+      assert.ok(!logs.join("\n").includes(bad), bad);
+    }
+  } finally { unstub(); clearKeys(); }
+});

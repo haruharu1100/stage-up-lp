@@ -30,11 +30,14 @@ export function _resetClock() { clock.now = () => Date.now(); clock.sleep = (ms)
 // 公式モデルの既定値（getCatalogItems 2/秒、getCompetitivePricing 0.5/秒）に余裕を足した最短間隔(ms)。
 // 実際の上限は応答ヘッダ x-amzn-RateLimit-Limit（実測: catalog 2.0 / price 0.5）。
 export const MIN_GAP_MS = { catalog: 600, price: 2200 };
+const MAX_WAIT_FACTOR = 5; // 並行3件＋余裕。これを超える先約は時計の巻き戻しとみなして捨てる
 const _next = { catalog: 0, price: 0 };
 const RETRY_WAITS_MS = [5000, 10000, 20000];
 
 async function throttle(kind) {
   const now = clock.now();
+  // 時計が巻き戻って _next が遠い未来に残っても、待ちは間隔の数倍までに抑える
+  if (_next[kind] - now > MAX_WAIT_FACTOR * MIN_GAP_MS[kind]) _next[kind] = now;
   const start = Math.max(now, _next[kind]); // 同期的に枠を確保（並行呼び出しでも間隔が詰まらない）
   _next[kind] = start + MIN_GAP_MS[kind];
   if (start > now) await clock.sleep(start - now);
@@ -93,7 +96,14 @@ async function spGet(kind, cfg, path) {
     }
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`SP-API エラー（HTTP ${res.status}）が発生しました。`);
-    return await res.json();
+    try {
+      return await res.json();
+    } catch {
+      // 壊れた応答。本文は出さない（秘密や内部情報が混ざり得る）
+      const err = new Error(redact("SP-API の応答を読めませんでした（SPAPI_BAD_RESPONSE）。", cfg));
+      err.code = "SPAPI_BAD_RESPONSE";
+      throw err;
+    }
   }
 }
 
@@ -242,16 +252,14 @@ export function buildProduct(cat, pr) {
 // ── 履歴（6時間に1行まで・貯めるだけ） ───────────────────────
 export async function recordRankHistory(asin, { salesRank, rankCategory, priceBuybox, offersNew }) {
   if (!asin) return false;
-  const recent = await get(
-    "SELECT id FROM amazon_rank_history WHERE asin = ? AND observed_at > datetime('now','-6 hours') LIMIT 1",
-    [asin]
+  // 「6時間以内に無ければ入れる」を1文で行う（並行して呼ばれても同じASINが重複しない）
+  const r = await run(
+    `INSERT INTO amazon_rank_history (asin, sales_rank, rank_category, price_buybox, offers_new)
+     SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+       SELECT 1 FROM amazon_rank_history WHERE asin = ? AND observed_at > datetime('now','-6 hours'))`,
+    [asin, salesRank ?? null, rankCategory ?? null, priceBuybox ?? null, offersNew ?? null, asin]
   );
-  if (recent) return false;
-  await run(
-    "INSERT INTO amazon_rank_history (asin, sales_rank, rank_category, price_buybox, offers_new) VALUES (?, ?, ?, ?, ?)",
-    [asin, salesRank ?? null, rankCategory ?? null, priceBuybox ?? null, offersNew ?? null]
-  );
-  return true;
+  return r.changes > 0;
 }
 
 // ── API 呼び出し ────────────────────────────────────────────

@@ -497,6 +497,9 @@ export async function processQueueItem(row, ctx = {}) {
     info = await lookupProduct(it);
   } catch (e) {
     const msg = String((e && e.message) || e);
+    // SP-API 由来は e.code で分ける（メッセージの "429" で Keepa 扱いにしない）
+    if (e && e.code === "SPAPI_NOT_CONFIGURED") return { code: "SPAPI_NOT_CONFIGURED", error: msg.slice(0, 200) };
+    if (e && e.code === "SPAPI_RATE_LIMITED") return { code: "SPAPI_RATE_LIMITED", error: msg.slice(0, 200) };
     return { code: msg.includes("429") ? "KEEPA_RATE_LIMIT" : msg.includes("APIキー") ? "KEEPA_KEY_MISSING" : "LOOKUP_ERROR", error: msg.slice(0, 200) };
   }
   if (!info) return { code: "NO_MATCH" };
@@ -736,7 +739,7 @@ async function claimBatch(n) {
 // 照合し直した結果、条件を満たさなくなったオファーの「以前の候補」を失効させる（履歴つき・行は消さない）。
 async function expirePreviousFinding(row, res) {
   if (!row.offer_key || String(res.code || "").startsWith("SAVED_")) return;
-  if (["KEEPA_RATE_LIMIT", "LOOKUP_ERROR", "PROCESS_ERROR", "KEEPA_KEY_MISSING"].includes(res.code)) return; // 一時的な失敗では失効させない
+  if (["KEEPA_RATE_LIMIT", "LOOKUP_ERROR", "PROCESS_ERROR", "KEEPA_KEY_MISSING", "SPAPI_NOT_CONFIGURED", "SPAPI_RATE_LIMITED"].includes(res.code)) return; // 一時的な失敗では失効させない
   const f = await get("SELECT id, asin, display_category FROM findings WHERE offer_key = ? AND expired_at IS NULL", [row.offer_key]);
   if (!f) return;
   const code = res.code === "SOLD_OUT" ? "SOLD_OUT" : res.code === "NO_MATCH" ? "MISMATCH" : res.code === "EXCLUDED" ? "MARGIN_FAIL" : res.code;
@@ -752,7 +755,12 @@ async function expirePreviousFinding(row, res) {
 async function finishItem(row, res) {
   if (res.asin) await linkOffer(row.offer_key, res.asin, "matched", res.matchStatus || null);
   await expirePreviousFinding(row, res);
-  const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
+  if (res.code === "SPAPI_NOT_CONFIGURED") {
+    // 鍵が無いのは商品のせいではない。失敗にも試行回数にも数えず、元の順番のまま待機に戻す（滞留を failed に落とさない）
+    await run("UPDATE crawl_queue SET status = 'pending', attempts = ?, last_error = ? WHERE id = ?", [row.attempts || 0, res.error || res.code, row.id]);
+    return;
+  }
+  const transient = res.code === "KEEPA_RATE_LIMIT" || res.code === "SPAPI_RATE_LIMITED" || res.code === "LOOKUP_ERROR" || res.code === "PROCESS_ERROR";
   if (transient && row.attempts + 1 < 3) {
     // 一時的な失敗は後ろへ回して再試行（最大3回）
     await run("UPDATE crawl_queue SET status = 'pending', enqueued_at = datetime('now'), last_error = ?, keepa_tokens = COALESCE(keepa_tokens, 0) + ?, process_ms = COALESCE(process_ms, 0) + ? WHERE id = ?", [res.error || res.code, res.keepaTokens || 0, res.processMs || 0, row.id]);
@@ -804,7 +812,11 @@ export async function processQueue(budget, ctx = {}) {
       budget.stopReason = "KEEPA_KEY_MISSING";
       break;
     }
-    if (results.some((r) => r.code === "KEEPA_RATE_LIMIT")) await sleep(15000);
+    if (results.some((r) => r.code === "SPAPI_NOT_CONFIGURED")) {
+      budget.stopReason = "SPAPI_NOT_CONFIGURED";
+      break;
+    }
+    if (results.some((r) => r.code === "KEEPA_RATE_LIMIT" || r.code === "SPAPI_RATE_LIMITED")) await sleep(15000);
     // 使用量・残量は5分ごとに書き出す（巡回の途中でも日次の数字に反映される）
     if (Date.now() - (budget.lastFlushAt || budget.startedAt) > 5 * 60 * 1000) {
       budget.lastFlushAt = Date.now();
