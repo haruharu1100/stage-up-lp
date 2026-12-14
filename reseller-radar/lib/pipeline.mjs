@@ -694,14 +694,15 @@ async function allocPattern() {
   _pattern = { at: Date.now(), list: slotPattern(shares) };
   return _pattern.list;
 }
-async function pickOne(cls, excludeIds) {
+export async function pickOne(cls, excludeIds) {
   const not = excludeIds.length ? `AND id NOT IN (${excludeIds.join(",")})` : "";
   if (cls === "ANY") {
-    return get(
+    // ★await が無いと Promise（常に真）が返り、下の逆引きへの代替が一生動かない（2026-12-14 実測で修正）
+    return (await get(
       `SELECT * FROM crawl_queue WHERE status = 'pending' AND COALESCE(route,'') NOT IN ('REVERSE','WHOLESALE') ${not}
          AND last_seen_at > datetime('now', '-${QUEUE_STALE_HOURS - 1} hours')
        ORDER BY (COALESCE(alloc_class,'') = 'BLOCKED') ASC, COALESCE(priority, 0) DESC, last_seen_at ASC, id ASC LIMIT 1`
-    ) || (await pickOne("REVERSE", excludeIds));
+    )) || (await pickOne("REVERSE", excludeIds));
   }
   for (const c of FALLBACK[cls] || [cls]) {
     const r = await get(
