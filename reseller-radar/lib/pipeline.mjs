@@ -25,6 +25,7 @@ import { listingFor, classifyQueueItem, reclassifyPending } from "./listing-cach
 import { slotPattern, FALLBACK, DEFAULT_SHARES } from "./brand.mjs";
 import { classifySupply, expectedMonthlySales } from "./supply.mjs";
 import { isServiceListing } from "./service-listing.mjs";
+import { contentMismatchReason } from "./reverse-search.mjs";
 import { licenseCheck } from "./license-filter.mjs";
 
 // 商品(ASIN)と店舗オファーの結び付きを追記する（上書きしない）
@@ -590,6 +591,19 @@ export async function processQueueItem(row, ctx = {}) {
   if (row.route === "REVERSE" || row.route === "WHOLESALE") {
     const target = row.reverse_asin || it.reverseAsin || null;
     const sure = AUTO_ELIGIBLE.has(info.matchStatus) && (!target || info.asin === target);
+    // JANが一致していても中身が違うもの（仕入れ先のJAN付け間違え・互換品）はここでも外す。
+    // 入口で止めるだけだと、既に保存済みの候補が再照合されず残り続けるため、照合側にも同じ検査を置く（2026-12-15）
+    if (sure && target) {
+      const tp = await get("SELECT title, model FROM target_products WHERE asin = ?", [target]);
+      const cm = tp ? contentMismatchReason({ name: it.name }, tp) : null;
+      if (cm) {
+        gate.category = GATE_CATEGORY.EXCLUDED;
+        gate.isDeal = 0;
+        gate.reasons = [...(gate.reasons || []), cm === "compatiblePart"
+          ? `JANは一致するが仕入れ側が互換品・非純正（狙い「${String(tp.title || "").slice(0, 40)}」）`
+          : `JANは一致するが商品名の型番が狙いと違う（狙い${tp.model}・仕入れ「${String(it.name || "").slice(0, 40)}」）`];
+      }
+    }
     if (!sure) {
       gate.category = GATE_CATEGORY.EXCLUDED;
       gate.isDeal = 0;

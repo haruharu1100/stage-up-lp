@@ -98,10 +98,52 @@ export function offerMatchesTarget(item, target) {
   return false;
 }
 
+// JANが一致していても中身が違うことがある（2026-12-15 実測で2件確認）:
+//   ・仕入れ先がJANを付け間違える: whatnot の「ワイドロールペーパーホルダー 86100007」に
+//     クーラーM(86100006)のJAN 4981325614645 が付いていた（同じ店がクーラー本体は4,901円で別に出品）
+//   ・互換品に正規品のJANが付く: 「ブラーバ 互換品 バッテリー」に正規品 4449273 と同じJANが付いていた
+//   どちらも仕入れ値がAmazon価格の2割を少し超えていて安値隔離（MIN_BUY_RATIO）をすり抜けた。
+//   JAN一致だけを信用せず、商品名の型番と「互換品」の表記で中身の食い違いを見る。
+export const COMPATIBLE_PART_RE = /互換品|非純正|汎用品|互換バッテリー|互換(?=[^。]{0,20}(交換用|代替|リプレイス))/;
+// 「互換品ではありません」「汎用品ではなく専用設計」のような打ち消しは互換品と見なさない（純正品を落とさないため）
+const NEGATED_RE = /^(?:では|じゃ)(?:あり)?(?:ませ|な)/;
+export function saysCompatiblePart(text) {
+  const s = String(text || "");
+  const re = new RegExp(COMPATIBLE_PART_RE.source, "g");
+  let m;
+  while ((m = re.exec(s))) {
+    if (!NEGATED_RE.test(s.slice(m.index + m[0].length))) return true;
+  }
+  return false;
+}
+const digitTokens = (s) => String(s || "").match(/\d{6,}/g) || [];
+// 同じ桁数で1文字だけ違う（86100007 と 86100006）＝型番の取り違えの形
+const nearMiss = (a, b) => {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && ++d > 1) return false;
+  return d === 1;
+};
+export function contentMismatchReason(item, target) {
+  const name = String(item?.name || "");
+  if (!name) return null;
+  if (saysCompatiblePart(name) && !saysCompatiblePart(String(target?.title || ""))) return "compatiblePart";
+  const tm = String(target?.model || "").replace(/\D/g, "");
+  if (tm.length >= 6) {
+    const toks = digitTokens(name);
+    if (toks.length && !toks.includes(tm) && toks.some((x) => nearMiss(x, tm))) return "modelMismatch";
+  }
+  return null;
+}
+
 // 対象を古い順に検索し、上限以下のオファーをキューへ。戻り値は件数の内訳
-// 入口で外す理由（重複しない順に1つだけ付ける）。matched＝JAN/型番の入口一致を通った件数で、下の理由別の合計と一致する。
+// 入口で外す理由（重複しない順に1つだけ付ける）。matched＝JAN/型番の入口一致を通り、かつ中身の食い違いが無かった件数で、
+// 以降の理由別（service 以下）の合計と一致する。mismatch・compatiblePart・modelMismatch は matched に数えない。
 export function entranceReason(it, t) {
   if (!offerMatchesTarget(it, t)) return "mismatch";
+  // JANが一致していても商品名が別物を指しているものは入れない（下の mismatch と同じ扱い）
+  const cm = contentMismatchReason(it, t);
+  if (cm) return cm;
   if (isServiceListing(it)) return "service";
   if (conditionFlags(it.name).length || it.condition === "used") return "condition";
   if (TARGET_NOT_DOMESTIC_RE.test(t.title || "")) return "targetNotDomestic";
@@ -118,7 +160,7 @@ export function entranceReason(it, t) {
 }
 
 export async function runReverseSearch({ limit = 60, enqueue } = {}) {
-  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, enqueued: 0, noCap: 0, service: 0, tooCheap: 0, targetNotDomestic: 0, itemNotDomestic: 0, packMismatch: 0, quarantined: 0 };
+  const out = { targets: 0, searched: 0, offers: 0, matched: 0, underCap: 0, overCap: 0, condition: 0, mismatch: 0, compatiblePart: 0, modelMismatch: 0, enqueued: 0, noCap: 0, service: 0, tooCheap: 0, targetNotDomestic: 0, itemNotDomestic: 0, packMismatch: 0, quarantined: 0 };
   const targets = await all(
     `SELECT * FROM target_products WHERE listing_status IN ('ALLOWED','APPROVAL_REQUIRED') AND (jan IS NOT NULL OR model IS NOT NULL)
      ORDER BY (last_searched_at IS NULL) DESC, last_searched_at ASC LIMIT ?`, [limit]);
@@ -143,7 +185,7 @@ export async function runReverseSearch({ limit = 60, enqueue } = {}) {
          ON CONFLICT(offer_key, target_asin, reason) DO UPDATE SET times = times + 1, last_at = datetime('now')`,
         [it.offerKey, t.asin, why]
       );
-      if (why === "mismatch") continue;
+      if (why === "mismatch" || why === "compatiblePart" || why === "modelMismatch") continue;
       out.matched++;
       // 不自然な安値は捨てずに隔離（商品内容を確認してから照合へ戻す）
       if (why === "tooCheap") {
