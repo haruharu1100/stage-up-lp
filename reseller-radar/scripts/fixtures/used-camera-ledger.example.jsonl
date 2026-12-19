@@ -1,0 +1,27 @@
+# 中古カメラ相場台帳の書式見本（価格は架空。実在の取引ではない）。この行は無視される。
+# 戻し方: lib/used-camera-*.mjs など新規6ファイルを消せば完全に元に戻る。
+# 項目: schema=1 / kind=sold|listed / category=body|lens / model / name / grade=S|A|B|C|J / price(整数円) / soldOn|listedOn(YYYY-MM-DD) / source=mercari-screen-manual / sourceUrl(任意) / recordedBy / checkedAt
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":50000,"soldOn":"2026-11-02","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":52000,"soldOn":"2026-11-10","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":53000,"soldOn":"2026-11-18","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":54000,"soldOn":"2026-11-25","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":55000,"soldOn":"2026-12-01","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":56000,"soldOn":"2026-12-06","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":58000,"soldOn":"2026-12-12","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":150000,"soldOn":"2026-12-15","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"listed","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":49800,"listedOn":"2026-12-17","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"listed","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"B","price":70000,"listedOn":"2026-12-18","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"A","price":62000,"soldOn":"2026-12-03","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL24F18Z","name":"Sonnar T* FE 24mm F1.8 ZA","grade":"A","price":63000,"soldOn":"2026-12-10","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":98000,"soldOn":"2026-10-05","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":99000,"soldOn":"2026-10-20","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":100000,"soldOn":"2026-11-05","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":101000,"soldOn":"2026-11-20","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":102000,"soldOn":"2026-12-05","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":103000,"soldOn":"2026-12-14","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"body","model":"ILCE-7M3","name":"α7 III ボディ","grade":"B","price":120000,"soldOn":"2026-06-01","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL35F14GM","name":"FE 35mm F1.4 GM","grade":"B","price":120000,"soldOn":"2026-11-15","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL35F14GM","name":"FE 35mm F1.4 GM","grade":"B","price":125000,"soldOn":"2026-12-01","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"sold","category":"lens","model":"SEL35F14GM","name":"FE 35mm F1.4 GM","grade":"B","price":128000,"soldOn":"2026-12-10","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"listed","category":"body","model":"ILCE-7CM2","name":"α7C II ボディ","grade":"A","price":210000,"listedOn":"2026-12-16","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
+{"schema":1,"kind":"listed","category":"body","model":"ILCE-7CM2","name":"α7C II ボディ","grade":"A","price":215000,"listedOn":"2026-12-17","source":"mercari-screen-manual","recordedBy":"見本","checkedAt":"2026-12-18"}
