@@ -1,0 +1,7 @@
+{
+  "_説明": "損益分岐点を出すための、人が入れる設定です。eBayから取ったデータは入れないでください。null のままなら損益分岐点は出ません（推測で埋めません）。",
+  "feeRate": null,
+  "feeRateSource": null,
+  "defaultShippingJpy": null,
+  "shippingSource": null
+}
