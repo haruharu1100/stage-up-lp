@@ -7,7 +7,7 @@
 //  opts: { buyPrice, supplierShipping, inboundShipping, packingCost, allowanceCost, salesBaseline, overrides, record, saveRawDir, now }
 //  deps（テスト用に差し替え可）: { client, getConfirmedFees, loadRankRows, recordRankHistory }
 // =====================================================================
-import { judgeBook, validateIsbn, selectSalePrice } from "./book-judge.mjs";
+import { judgeBook, validateIsbn, selectSalePrice, isMoneyInput } from "./book-judge.mjs";
 import { parseItemOffers } from "./book-offers.mjs";
 import { BOOK_JUDGE_CONFIG, withOverrides, validateConfig } from "./book-judge-config.mjs";
 import { createBookSpapiClient } from "./book-spapi-client.mjs";
@@ -38,6 +38,10 @@ export async function analyzeBook(isbn, opts = {}, deps = {}) {
   if (!v.ok) return judgeBook(base); // 通信しない
   base.isbn = v.isbn;
   if (validateConfig(cfg).length) return judgeBook(base); // 設定が不正なら通信しない（CONFIG_INVALID）
+  // 仕入値・費用の事前検査（通信の前）。未指定・不正なら通信せずに止める
+  const COST_KEYS = ["buyPrice", "supplierShipping", "inboundShipping", "packingCost", "allowanceCost"];
+  const costBad = costs.buyPrice == null || COST_KEYS.some((k) => costs[k] != null && !isMoneyInput(costs[k]));
+  if (costBad) return judgeBook({ ...base, precheck: true });
 
   const client = deps.client || createBookSpapiClient({ saveRawDir: opts.saveRawDir || null });
   if (!client.isConfigured()) return stop({ code: "SPAPI_NOT_CONFIGURED" });

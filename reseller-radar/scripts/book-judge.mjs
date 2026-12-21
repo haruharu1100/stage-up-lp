@@ -39,5 +39,4 @@ try { args = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.mes
 const { debug, isbn, ...opts } = args;
 const result = await analyzeBook(isbn, opts);
 console.log(formatBookResultJa(result, { debug }));
-for (const w of result.warnings || []) console.log("注意: " + w);
 process.exit({ buy: 0, skip: 1, unknown: 2, hold: 3 }[result.verdict] ?? 2);

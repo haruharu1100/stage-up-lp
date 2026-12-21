@@ -385,7 +385,7 @@ test("23 CLI: 鍵なしで unknown（終了コード2）／引数誤りは64／�
   const r = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "500"], { env, encoding: "utf8" });
   assert.equal(r.status, 2, r.stderr + r.stdout);
   assert.match(r.stdout, /判定できません/); assert.doesNotMatch(r.stdout, /SPAPI_NOT_CONFIGURED/);
-  const d = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--debug"], { env, encoding: "utf8" });
+  const d = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "500", "--debug"], { env, encoding: "utf8" });
   assert.match(d.stdout, /SPAPI_NOT_CONFIGURED/);
   assert.equal(spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--bogus", "1"], { env, encoding: "utf8" }).status, 64);
   assert.equal(spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--buy", "1"], { env, encoding: "utf8" }).status, 64);
@@ -436,7 +436,7 @@ test("27 CLI: --sales-baseline の空文字・空白・0x・指数表記は基�
   const ok = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "500", "--sales-baseline", "3", "--debug"], { env, encoding: "utf8" });
   assert.match(ok.stdout, /SPAPI_NOT_CONFIGURED/);
   const hex = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "0x10", "--debug"], { env, encoding: "utf8" });
-  assert.match(hex.stdout, /SPAPI_NOT_CONFIGURED/); // 仕入れ値の不正は通信後に cost-invalid（鍵が無い今は先に止まる）
+  assert.match(hex.stdout, /cost-invalid-buyPrice/); // 不正な仕入れ値は通信の前に止まる
 });
 
 test("28 読めない出品は黙って捨てず unknown(OFFERS_PARTIALLY_UNREADABLE)。「0件」とも区別する", () => {
@@ -457,4 +457,26 @@ test("28 読めない出品は黙って捨てず unknown(OFFERS_PARTIALLY_UNREAD
   const w = J({ newOffers: nb });
   assert.equal(w.verdict, "hold"); assert.equal(w.warnings.length, 1);
   assert.match(formatBookResultJa(w), /注意/);
+});
+
+test("29 金額が不正・未指定なら通信が0回（鍵ありの fake client でも）", async () => {
+  for (const c of [{ ...costs, buyPrice: NaN }, { ...costs, packingCost: -1 }, { ...costs, inboundShipping: "100" }, { supplierShipping: 0 }]) {
+    let calls = 0;
+    const cl = fakeClient({ lookupAsinByIsbn: async () => { calls++; return {}; }, getItemOffers: async () => { calls++; return {}; } });
+    let other = 0;
+    const r = await analyzeBook(ISBN, { ...c, now: NOW }, { client: cl, getConfirmedFees: async () => { other++; return fees; }, loadRankRows: async () => { other++; return []; } });
+    assert.equal(r.verdict, "unknown", JSON.stringify(c));
+    assert.equal(calls, 0); assert.equal(other, 0);
+    assert.ok(r.reasons[0] === "BUY_PRICE_MISSING" || (r.reasons[0] === "COSTS_UNKNOWN" && r.invalidCosts.length === 1));
+  }
+});
+
+test("30 primeSubConditions を既定から変えたら warnings に出る（既定出力にも出る）", () => {
+  const def = J({ overrides: { salesBaseline: 3 } });
+  assert.deepEqual(def.warnings, []);
+  const r = J({ overrides: { salesBaseline: 3, primeSubConditions: ["Mint", "Acceptable"] } });
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0], /中古の状態の条件を既定から変更しています（指定: Mint、Acceptable）。ほぼ新品より状態の悪いものを含む可能性があります/);
+  assert.match(formatBookResultJa(r), /既定から変更しています/); // --debug なし
+  assert.doesNotMatch(formatBookResultJa(def), /既定から変更/);
 });
