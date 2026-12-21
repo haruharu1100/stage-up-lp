@@ -1,0 +1,11 @@
+{"_note":"公式スキーマに沿った手書きのテスト用データ。実応答ではない。SubConditionとプライムの組み合わせを網羅している。",
+ "payload":{"ASIN":"4003310713","status":"Success","Identifier":{"MarketplaceId":"A1VC38T7YXB528","ASIN":"4003310713","ItemCondition":"Used"},
+  "Summary":{"TotalOfferCount":6,"NumberOfOffers":[{"condition":"used","fulfillmentChannel":"Amazon","OfferCount":3}]},
+  "Offers":[
+   {"SellerId":"S1","SubCondition":"Mint","IsFulfilledByAmazon":true,"PrimeInformation":{"IsPrime":true,"IsNationalPrime":true},"ListingPrice":{"CurrencyCode":"JPY","Amount":1300},"Shipping":{"CurrencyCode":"JPY","Amount":0},"IsBuyBoxWinner":false,"IsFeaturedMerchant":true},
+   {"SellerId":"S2","SubCondition":"Mint","IsFulfilledByAmazon":true,"PrimeInformation":{"IsPrime":true,"IsNationalPrime":true},"ListingPrice":{"CurrencyCode":"JPY","Amount":1200},"Shipping":{"CurrencyCode":"JPY","Amount":0},"IsBuyBoxWinner":false,"IsFeaturedMerchant":true},
+   {"SellerId":"S3","SubCondition":"Mint","IsFulfilledByAmazon":true,"PrimeInformation":{"IsPrime":false,"IsNationalPrime":false},"ListingPrice":{"CurrencyCode":"JPY","Amount":800},"Shipping":{"CurrencyCode":"JPY","Amount":0},"IsBuyBoxWinner":false,"IsFeaturedMerchant":false},
+   {"SellerId":"S4","SubCondition":"Mint","IsFulfilledByAmazon":false,"PrimeInformation":{"IsPrime":true,"IsNationalPrime":true},"ListingPrice":{"CurrencyCode":"JPY","Amount":700},"Shipping":{"CurrencyCode":"JPY","Amount":0},"IsBuyBoxWinner":false,"IsFeaturedMerchant":false},
+   {"SellerId":"S5","SubCondition":"Good","IsFulfilledByAmazon":true,"PrimeInformation":{"IsPrime":true,"IsNationalPrime":true},"ListingPrice":{"CurrencyCode":"JPY","Amount":500},"Shipping":{"CurrencyCode":"JPY","Amount":0},"IsBuyBoxWinner":false,"IsFeaturedMerchant":false},
+   {"SellerId":"S6","SubCondition":"Mint","IsFulfilledByAmazon":true,"PrimeInformation":{"IsPrime":true,"IsNationalPrime":false},"ListingPrice":{"CurrencyCode":"JPY","Amount":1100},"Shipping":{"CurrencyCode":"JPY","Amount":50},"IsBuyBoxWinner":false,"IsFeaturedMerchant":false}
+  ]}}

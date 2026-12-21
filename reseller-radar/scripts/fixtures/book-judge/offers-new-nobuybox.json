@@ -1,0 +1,2 @@
+{"_note":"公式スキーマに沿った手書きのテスト用データ。実応答ではない。新品のBuy Boxが無い（絶版本など）。","payload":{"ASIN":"4003310713","status":"Success","Identifier":{"MarketplaceId":"A1VC38T7YXB528","ASIN":"4003310713","ItemCondition":"New"},
+ "Offers":[{"SellerId":"S9","SubCondition":"New","IsFulfilledByAmazon":false,"PrimeInformation":{"IsPrime":false,"IsNationalPrime":false},"ListingPrice":{"CurrencyCode":"JPY","Amount":4000},"Shipping":{"CurrencyCode":"JPY","Amount":350},"IsBuyBoxWinner":false}]}}
