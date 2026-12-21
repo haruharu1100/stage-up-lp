@@ -390,3 +390,71 @@ test("23 CLI: 鍵なしで unknown（終了コード2）／引数誤りは64／�
   assert.equal(spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--bogus", "1"], { env, encoding: "utf8" }).status, 64);
   assert.equal(spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--buy", "1"], { env, encoding: "utf8" }).status, 64);
 });
+
+// ───────── 差し戻し1回目の修正 ─────────
+test("24 履歴DBの読み取り失敗は unknown(HISTORY_LOAD_FAILED)。履歴0行(hold)とは別", async () => {
+  const r = await run(fakeClient(), { salesBaseline: 3 }, { loadRankRows: async () => { throw new Error("DB down"); } });
+  assert.equal(r.verdict, "unknown"); assert.deepEqual(r.reasons, ["HISTORY_LOAD_FAILED"]);
+  assert.match(formatBookResultJa(r), /履歴の読み取りに失敗/);
+  const zero = await run(fakeClient(), { salesBaseline: 3 }, { loadRankRows: async () => [] });
+  assert.equal(zero.verdict, "hold"); assert.deepEqual(zero.holdReasons, ["HISTORY_SHORT"]);
+  // 手数料の失敗も unknown
+  const f = await run(fakeClient(), { salesBaseline: 3 }, { getConfirmedFees: async () => { throw new Error("x"); } });
+  assert.ok(f.reasons.includes("FEES_UNKNOWN"));
+});
+
+test("25 順位基準の境目: ちょうど基準値は合格(>=)、わずかに上は不合格", () => {
+  const r = rows(90); // 90日で45回 → 30日あたり15回ちょうど
+  assert.equal(computeRankSignal(r, BOOK_JUDGE_CONFIG, NOW).rankDropsPer30d, 15);
+  assert.equal(J({ rankRows: r, overrides: { salesBaseline: 15 } }).verdict, "buy");
+  const over = J({ rankRows: r, overrides: { salesBaseline: 15.001 } });
+  assert.equal(over.verdict, "skip"); assert.deepEqual(over.failures, ["SALES_BELOW_BASELINE"]);
+});
+
+test("26 不正な設定の上書きは unknown(CONFIG_INVALID)。基準より緩くならない", async () => {
+  const flat = rows(90, { rank: () => 1000 });
+  const bad = [{ salesBaseline: 0 }, { salesBaseline: -1 }, { salesBaseline: NaN }, { salesBaseline: "3" }, { requiredHistoryDays: 0 }, { dropMinRatio: 0 }, { dropMinRatio: -1 }, { dropMinRatio: 1.5 }, { maxStaleDays: -1 }, { minPrimePrice: 999 }, { primeSubConditions: [] }, { primeSubConditions: "Mint" }];
+  for (const o of bad) {
+    const r = J({ rankRows: flat, overrides: { salesBaseline: 3, ...o } });
+    assert.equal(r.verdict, "unknown", JSON.stringify(o)); assert.deepEqual(r.reasons, ["CONFIG_INVALID"]);
+  }
+  // analyzeBook は不正な設定のとき通信しない
+  let calls = 0;
+  const cl = fakeClient({ lookupAsinByIsbn: async () => { calls++; return { status: "not_found" }; } });
+  const r = await run(cl, { salesBaseline: 0 });
+  assert.deepEqual(r.reasons, ["CONFIG_INVALID"]); assert.equal(calls, 0);
+  // 既定値と正しい上書きは通る
+  assert.equal(J({ overrides: { salesBaseline: 3, requiredHistoryDays: 30, dropMinRatio: 0.05, maxStaleDays: 0, minPrimePrice: 1200 } }).verdict, "buy");
+});
+
+test("27 CLI: --sales-baseline の空文字・空白・0x・指数表記は基準0にならず CONFIG_INVALID", () => {
+  const env = { ...process.env }; for (const k of Object.keys(env)) if (k.startsWith("SP_")) delete env[k];
+  for (const v of ["", " ", "0x10", "1e3", "abc"]) {
+    const r = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "500", "--sales-baseline", v, "--debug"], { env, encoding: "utf8" });
+    assert.equal(r.status, 2, JSON.stringify(v)); assert.match(r.stdout, /CONFIG_INVALID/, JSON.stringify(v));
+  }
+  const ok = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "500", "--sales-baseline", "3", "--debug"], { env, encoding: "utf8" });
+  assert.match(ok.stdout, /SPAPI_NOT_CONFIGURED/);
+  const hex = spawnSync(process.execPath, [resolve(ROOT, "scripts/book-judge.mjs"), "--isbn", ISBN, "--buy", "0x10", "--debug"], { env, encoding: "utf8" });
+  assert.match(hex.stdout, /SPAPI_NOT_CONFIGURED/); // 仕入れ値の不正は通信後に cost-invalid（鍵が無い今は先に止まる）
+});
+
+test("28 読めない出品は黙って捨てず unknown(OFFERS_PARTIALLY_UNREADABLE)。「0件」とも区別する", () => {
+  const cheapBroken = offer({ ListingPrice: { CurrencyCode: "JPY", Amount: "1000" } });
+  const p = parseItemOffers(usedJson([cheapBroken, offer()]));
+  assert.equal(p.skipped, 1);
+  const r = J({ usedOffers: p });
+  assert.equal(r.verdict, "unknown"); assert.deepEqual(r.reasons, ["OFFERS_PARTIALLY_UNREADABLE"]); assert.equal(r.salePrice, null);
+  // 送料が壊れている出品も数える
+  assert.equal(parseItemOffers(usedJson([offer({ Shipping: { Amount: "0" } })])).skipped, 1);
+  // 全部壊れた応答は NO_PRIME_MINT_OFFER（本当に0件）にならない
+  const all = J({ usedOffers: parseItemOffers(usedJson([cheapBroken, offer({ ListingPrice: null })])) });
+  assert.deepEqual(all.reasons, ["OFFERS_PARTIALLY_UNREADABLE"]);
+  // 本当に0件（Offers が空配列）は NO_PRIME_MINT_OFFER
+  assert.deepEqual(J({ usedOffers: parseItemOffers(usedJson([])) }).reasons, ["NO_PRIME_MINT_OFFER"]);
+  // 新品側が読めなくても、参考値のみなら判定は止めず注意を出す
+  const nb = parseItemOffers({ payload: { Identifier: { ItemCondition: "New" }, Offers: [offer({ ListingPrice: "x" })] } });
+  const w = J({ newOffers: nb });
+  assert.equal(w.verdict, "hold"); assert.equal(w.warnings.length, 1);
+  assert.match(formatBookResultJa(w), /注意/);
+});

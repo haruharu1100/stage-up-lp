@@ -14,7 +14,7 @@
 // =====================================================================
 import { calculateProfit, PROFIT_CLASS } from "./profit.mjs";
 import { isValidJan13 } from "./identifiers.mjs";
-import { BOOK_JUDGE_CONFIG, withOverrides } from "./book-judge-config.mjs";
+import { BOOK_JUDGE_CONFIG, withOverrides, validateConfig } from "./book-judge-config.mjs";
 import { pickLowestPrimeMint, pickNewBuyBox } from "./book-offers.mjs";
 import { computeRankSignal } from "./book-rank-signal.mjs";
 
@@ -87,10 +87,17 @@ export function judgeBook(input = {}) {
   const v = validateIsbn(input.isbn);
   base.isbn = v.isbn || (typeof input.isbn === "string" ? input.isbn : null);
   if (!v.ok) return unknown(v.code);
+  const badCfg = validateConfig(cfg);
+  if (badCfg.length) return done("unknown", { reasons: ["CONFIG_INVALID"], unknownReasons: ["CONFIG_INVALID"], detail: { message: "設定値が不正: " + badCfg.join(", "), invalidConfig: badCfg } });
   if (input.failure && input.failure.code) return unknown(input.failure.code, input.failure.detail);
 
   const used = input.usedOffers;
   if (!used || used.ok !== true) return unknown("OFFERS_RESPONSE_INVALID", used && used.reason);
+
+  // 読めない出品があると本当の最安を見落とすので、判定しない（「0件」とも区別する）
+  const relevant = cfg.sellPriceBasis.value === "new_buybox" ? input.newOffers : used;
+  if (relevant && relevant.ok && relevant.skipped > 0) return unknown("OFFERS_PARTIALLY_UNREADABLE", `読めない出品が${relevant.skipped}件あります（全${relevant.offerCount + relevant.skipped}件中）`);
+  if (cfg.sellPriceBasis.value !== "new_buybox" && input.newOffers && input.newOffers.ok && input.newOffers.skipped > 0) base.warnings.push(`新品の出品に読めないものが${input.newOffers.skipped}件あります（参考値のBuy Boxに影響する可能性）`);
 
   const sale = selectSalePrice(used, input.newOffers, cfg);
   base.assumptions = buildAssumptions(cfg, sale);

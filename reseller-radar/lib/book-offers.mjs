@@ -25,6 +25,7 @@ export function parseItemOffers(json, opts = {}) {
   for (const o of payload.Offers) {
     if (!o || typeof o !== "object" || !isMoney(o.ListingPrice)) { skipped++; continue; } // 価格が読めない出品は使わない
     const sub = typeof o.SubCondition === "string" ? o.SubCondition : null;
+    if (o.Shipping !== undefined && o.Shipping !== null && !isMoney(o.Shipping)) { skipped++; continue; } // 送料が壊れている出品も使わない（数える）
     const shippingKnown = isMoney(o.Shipping);
     const listing = o.ListingPrice.Amount;
     const shipping = shippingKnown ? o.Shipping.Amount : null;

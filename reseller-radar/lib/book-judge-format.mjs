@@ -14,6 +14,9 @@ const MESSAGES = {
   OFFERS_FETCH_FAILED: "Amazonの出品情報の取得に失敗しました。",
   OFFERS_RESPONSE_INVALID: "Amazonの出品情報の形が想定と違うため、読めませんでした。",
   NO_PRIME_MINT_OFFER: "プライム対象の中古「ほぼ新品」の出品が見つかりません。売値を決められないため判定しません（0円とは扱っていません）。",
+  CONFIG_INVALID: "設定値が不正です（基準が0や負、履歴日数が1日未満など、判定が甘くなる値は受け付けません）。",
+  HISTORY_LOAD_FAILED: "ランキング履歴の読み取りに失敗しました。履歴が0件という意味ではありません。",
+  OFFERS_PARTIALLY_UNREADABLE: "Amazonの出品情報に読めないものがあり、本当の最安を見落とす恐れがあるため判定しません（0件とは別の状態です）。",
   NO_NEW_BUYBOX: "新品のBuy Box価格が見つからないため、売値を決められません。",
   BUY_PRICE_MISSING: "仕入れ値が指定されていません。--buy で円を指定してください。",
   PRICE_BELOW_MIN: "売値が下限（最低価格）に届いていません。",
@@ -62,6 +65,8 @@ export function formatBookResultJa(r, { debug = false } = {}) {
     L.push("前提（まだ確認できていない設定）:");
     for (const a of un) L.push(`- ${a.key} = ${JSON.stringify(a.usedValue)}${a.overridden ? "（今回上書き）" : ""}${a.note ? ` … ${a.note}` : ""}`);
   }
+  for (const w of r.warnings || []) L.push(`注意: ${w}`);
+  if (r.detail && r.detail.message && r.verdict === "unknown") L.push(`詳細: ${r.detail.message}`);
   if (debug) L.push(`[debug] verdict=${r.verdict} reasons=${(r.reasons || []).join(",")}`);
   return L.join("\n");
 }

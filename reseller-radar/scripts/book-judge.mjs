@@ -15,6 +15,9 @@ const USAGE = `使い方: node scripts/book-judge.mjs --isbn 13桁 --buy 仕入�
 const FLAGS = { "--isbn": "isbn", "--buy": "buyPrice", "--supplier-shipping": "supplierShipping", "--inbound-shipping": "inboundShipping", "--packing": "packingCost", "--allowance": "allowanceCost", "--sales-baseline": "salesBaseline", "--save-raw": "saveRawDir" };
 const NUMERIC = new Set(["buyPrice", "supplierShipping", "inboundShipping", "packingCost", "allowanceCost", "salesBaseline"]);
 
+// 厳密な数値変換。空文字・空白・0x16進・指数表記などは NaN（Number("") が 0 になる事故を防ぐ）
+function strictNumber(s) { return /^-?\d+(\.\d+)?$/.test(String(s)) ? Number(s) : NaN; }
+
 function parseArgs(argv) {
   const o = {};
   for (let i = 0; i < argv.length; i++) {
@@ -24,7 +27,7 @@ function parseArgs(argv) {
     const key = FLAGS[a];
     if (!key || argv[i + 1] === undefined) throw new Error("引数が不正: " + a);
     const raw = argv[++i];
-    o[key] = NUMERIC.has(key) ? Number(raw) : raw; // 数にならない値は NaN のまま渡し、判定側で「不正」にする
+    o[key] = NUMERIC.has(key) ? strictNumber(raw) : raw; // 数にならない値は NaN のまま渡し、判定側で「不正」にする
   }
   if (!o.isbn) throw new Error("--isbn が必要です");
   return o;

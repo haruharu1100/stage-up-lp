@@ -9,7 +9,7 @@
 // =====================================================================
 import { judgeBook, validateIsbn, selectSalePrice } from "./book-judge.mjs";
 import { parseItemOffers } from "./book-offers.mjs";
-import { BOOK_JUDGE_CONFIG, withOverrides } from "./book-judge-config.mjs";
+import { BOOK_JUDGE_CONFIG, withOverrides, validateConfig } from "./book-judge-config.mjs";
 import { createBookSpapiClient } from "./book-spapi-client.mjs";
 
 async function defaultGetFees(asin, price) {
@@ -37,6 +37,7 @@ export async function analyzeBook(isbn, opts = {}, deps = {}) {
   const v = validateIsbn(isbn);
   if (!v.ok) return judgeBook(base); // 通信しない
   base.isbn = v.isbn;
+  if (validateConfig(cfg).length) return judgeBook(base); // 設定が不正なら通信しない（CONFIG_INVALID）
 
   const client = deps.client || createBookSpapiClient({ saveRawDir: opts.saveRawDir || null });
   if (!client.isConfigured()) return stop({ code: "SPAPI_NOT_CONFIGURED" });
@@ -74,7 +75,7 @@ export async function analyzeBook(isbn, opts = {}, deps = {}) {
   }
   let rankRows = [];
   if (sale.price != null) {
-    try { rankRows = (await (deps.loadRankRows || defaultLoadRankRows)(look.asin, cfg.historyWindowDays.value)) || []; } catch (e) { warnings.push("履歴を読めませんでした: " + (e && e.message)); }
+    try { rankRows = (await (deps.loadRankRows || defaultLoadRankRows)(look.asin, cfg.historyWindowDays.value)) || []; } catch (e) { return stop({ code: "HISTORY_LOAD_FAILED", detail: e && e.message }, { usedOffers, newOffers, fees }); }
   }
   const r = judgeBook({ ...base, fees, rankRows });
   r.warnings = [...(r.warnings || []), ...warnings];
