@@ -42,3 +42,22 @@ export function withOverrides(base = BOOK_JUDGE_CONFIG, overrides = {}) {
   }
   return Object.freeze(out);
 }
+
+// 設定値の検証。不正な項目名の配列を返す（空なら正常）。上書きで基準より緩くなるのを防ぐ。
+//  salesBaseline: null（未設定）か 有限で正の数／requiredHistoryDays: 1以上の有限数／historyWindowDays: 1以上
+//  dropMinRatio: 0より大きく1以下／maxStaleDays: 0以上／minPrimePrice: 1000以上／primeSubConditions: 空でない文字列の配列
+export function validateConfig(cfg) {
+  const bad = [];
+  const num = (v) => typeof v === "number" && Number.isFinite(v);
+  const sb = cfg.salesBaseline && cfg.salesBaseline.value;
+  if (!sb || typeof sb !== "object" || !(sb.value === null || (num(sb.value) && sb.value > 0))) bad.push("salesBaseline");
+  if (!(num(cfg.requiredHistoryDays.value) && cfg.requiredHistoryDays.value >= 1)) bad.push("requiredHistoryDays");
+  if (!(num(cfg.historyWindowDays.value) && cfg.historyWindowDays.value >= 1)) bad.push("historyWindowDays");
+  if (!(num(cfg.dropMinRatio.value) && cfg.dropMinRatio.value > 0 && cfg.dropMinRatio.value <= 1)) bad.push("dropMinRatio");
+  if (!(num(cfg.maxStaleDays.value) && cfg.maxStaleDays.value >= 0)) bad.push("maxStaleDays");
+  if (!(num(cfg.minPrimePrice.value) && cfg.minPrimePrice.value >= 1000)) bad.push("minPrimePrice");
+  const ps = cfg.primeSubConditions.value;
+  if (!(Array.isArray(ps) && ps.length > 0 && ps.every((x) => typeof x === "string" && x))) bad.push("primeSubConditions");
+  if (!["prime_mint_lowest", "new_buybox"].includes(cfg.sellPriceBasis.value)) bad.push("sellPriceBasis");
+  return bad;
+}
