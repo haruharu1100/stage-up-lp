@@ -89,6 +89,16 @@ export function judgeBook(input = {}) {
   if (!v.ok) return unknown(v.code);
   const badCfg = validateConfig(cfg);
   if (badCfg.length) return done("unknown", { reasons: ["CONFIG_INVALID"], unknownReasons: ["CONFIG_INVALID"], detail: { message: "設定値が不正: " + badCfg.join(", "), invalidConfig: badCfg } });
+  // 既定（["Mint"]）以外の状態条件は黙って通さず、読める文で警告する
+  const subs = cfg.primeSubConditions.value;
+  if (JSON.stringify(subs) !== JSON.stringify(BOOK_JUDGE_CONFIG.primeSubConditions.value)) base.warnings.push(`中古の状態の条件を既定から変更しています（指定: ${subs.join("、")}）。ほぼ新品より状態の悪いものを含む可能性があります`);
+  // 通信の前の事前検査: 仕入値・費用が不正なら出品情報なしで止める（無駄な通信をしない）
+  if (input.precheck) {
+    const c = input.costs || {};
+    if (c.buyPrice === undefined || c.buyPrice === null) return unknown("BUY_PRICE_MISSING");
+    const inv = COST_KEYS.filter((k) => c[k] !== undefined && c[k] !== null && !isMoneyInput(c[k])).map((k) => `cost-invalid-${k}`);
+    return done("unknown", { reasons: ["COSTS_UNKNOWN"], unknownReasons: ["COSTS_UNKNOWN"], invalidCosts: inv });
+  }
   if (input.failure && input.failure.code) return unknown(input.failure.code, input.failure.detail);
 
   const used = input.usedOffers;
