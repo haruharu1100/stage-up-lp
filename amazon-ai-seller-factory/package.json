@@ -4,6 +4,7 @@
   "private": true,
   "description": "Amazon AI Seller Factory — 7人のAI社員が商品選定〜出品データ作成までを自動化する工場",
   "scripts": {
+    "test": "tsc -p tsconfig.ebay-draft.json && node .verify-draft/scripts/ebay-draft-selftest.js",
     "dev": "next dev -p 3900",
     "build": "next build",
     "start": "next start -p 3900",
