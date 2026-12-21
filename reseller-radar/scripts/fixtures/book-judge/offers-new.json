@@ -1,0 +1,2 @@
+{"_note":"公式スキーマに沿った手書きのテスト用データ。実応答ではない。","payload":{"ASIN":"4003310713","status":"Success","Identifier":{"MarketplaceId":"A1VC38T7YXB528","ASIN":"4003310713","ItemCondition":"New"},
+ "Offers":[{"SellerId":"S9","SubCondition":"New","IsFulfilledByAmazon":true,"PrimeInformation":{"IsPrime":true,"IsNationalPrime":true},"ListingPrice":{"CurrencyCode":"JPY","Amount":1500},"Shipping":{"CurrencyCode":"JPY","Amount":0},"IsBuyBoxWinner":true,"IsFeaturedMerchant":true}]}}
