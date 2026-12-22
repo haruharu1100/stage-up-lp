@@ -69,6 +69,18 @@ function main() {
   L.push(`カテゴリ: ${parsed.categoryPath ?? "不明"}${parsed.subCategoryRank != null ? `（${parsed.subCategoryRank}位）` : ""}`);
   L.push("");
   const u = parsed.conditions.used;
+  const g = judge.priceGate;
+  if (g.pass === false) {
+    L.push(`■ 判定: ${judge.verdict}（中古プライム${g.minPrimePrice}円以上の条件に満たない）`);
+    L.push(`  中古最安値 ${g.usedLowest}円 < 下限 ${g.minPrimePrice}円`);
+  } else if (g.pass === true) {
+    L.push(`■ 判定: ${judge.verdict}（中古最安値は下限を満たす。売れ行きの判定を反映）`);
+    L.push(`  中古最安値 ${g.usedLowest}円 ≧ 下限 ${g.minPrimePrice}円`);
+  } else {
+    L.push(`■ 判定: ${judge.verdict}（中古最安値が読み取れず、足切りを確認できない）`);
+    L.push(`  中古最安値 不明 / 下限 ${g.minPrimePrice}円`);
+  }
+  L.push("");
   L.push("■ 中古");
   L.push(`  価格 ${yen(u.price)} / 入金 ${yen(u.payout)} / 出品者 ${cnt(u.sellerCount, "人")} / 3か月の販売数 ${cnt(u.sales3m, "個")}`);
   const jp = { SOLD: "売れている", FEW: "売れ行きは少ない", NOT_SOLD: "3か月で売れていない", UNKNOWN: "判定できない" };

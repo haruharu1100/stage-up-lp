@@ -134,7 +134,7 @@ test("判定: 出品者0/null なら salesPerSeller は null", () => {
 });
 test("判定: caveats 2つと assumptions（未確認設定）が入る", () => {
   const j = judgeLeaferSales(real);
-  assert.equal(j.caveats.length, 2);
+  assert.equal(j.caveats.length, 3);
   assert.ok(j.caveats[0].includes("実際の販売冊数ではない"));
   assert.ok(j.caveats[1].includes("ほぼ新品"));
   assert.equal(j.assumptions[0].key, "minUsedSales3m");
@@ -145,7 +145,7 @@ test("判定: 上書きで基準が変わる／不正な上書きは UNKNOWN", (
   const bad = judgeLeaferSales(real, { minUsedSales3m: 0 });
   assert.equal(bad.status, "UNKNOWN");
   assert.equal(bad.reason, "CONFIG_INVALID");
-  assert.equal(bad.caveats.length, 2);
+  assert.equal(bad.caveats.length, 3);
 });
 test("判定: 解析失敗の入力は UNKNOWN（例外にしない）", () => {
   assert.equal(judgeLeaferSales({ ok: false }).status, "UNKNOWN");
@@ -214,4 +214,52 @@ test("CLI: hello だけのファイルは終了コード1で日本語エラー",
   const r = spawnSync(process.execPath, [CLI, "--file", f, "--as-of", "2026-12-22"], { encoding: "utf8" });
   assert.equal(r.status, 1);
   assert.ok(r.stderr.includes("リーファの貼り付けとして読めません"));
+});
+
+const withPrice = (price, sales3m, sellerCount = 10) => ({ ok: true, conditions: { used: { price, sellerCount, sales3m } } });
+test("足切り: 実物(517円)は 対象外・BELOW_MIN_PRIME_PRICE", () => {
+  const j = judgeLeaferSales(real);
+  assert.equal(j.priceGate.pass, false);
+  assert.equal(j.priceGate.reason, "BELOW_MIN_PRIME_PRICE");
+  assert.equal(j.priceGate.usedLowest, 517);
+  assert.equal(j.verdict, "対象外");
+  assert.equal(j.status, "SOLD"); // 売れ行き判定は残す
+});
+test("足切り: ちょうど1000円は合格、999円は不合格", () => {
+  assert.equal(judgeLeaferSales(withPrice(1000, 15)).priceGate.pass, true);
+  assert.equal(judgeLeaferSales(withPrice(999, 15)).priceGate.pass, false);
+});
+test("足切り: 中古最安値が null なら pass:null・不明", () => {
+  const j = judgeLeaferSales(withPrice(null, 15));
+  assert.equal(j.priceGate.pass, null);
+  assert.equal(j.priceGate.reason, "USED_PRICE_UNKNOWN");
+  assert.equal(j.verdict, "不明");
+});
+test("足切り: 1000円以上で販売数15なら 候補", () => {
+  assert.equal(judgeLeaferSales(withPrice(1480, 15)).verdict, "候補");
+});
+test("足切り: 1000円以上で販売数0なら 見送り（少数も見送り・不明は不明）", () => {
+  assert.equal(judgeLeaferSales(withPrice(1480, 0)).verdict, "見送り");
+  assert.equal(judgeLeaferSales(withPrice(1480, 2)).verdict, "見送り");
+  assert.equal(judgeLeaferSales(withPrice(1480, null)).verdict, "不明");
+});
+test("足切り: 下限は BOOK_JUDGE_CONFIG の値を同じ参照で使う", () => {
+  assert.equal(judgeLeaferSales(real).priceGate.minPrimePrice, BOOK_JUDGE_CONFIG.minPrimePrice.value);
+});
+test("足切り: 中古最安値の近似に関する caveat が入る", () => {
+  const j = judgeLeaferSales(real);
+  assert.ok(j.caveats.some((c) => c.includes("中古最安値は全ての中古状態の最安値") && c.includes("1000円の足切り")));
+});
+test("足切り: 壊れた入力でも priceGate と verdict は不明", () => {
+  for (const bad of [null, { ok: false }, { ok: true }]) {
+    const j = judgeLeaferSales(bad);
+    assert.equal(j.verdict, "不明");
+    assert.equal(j.priceGate.pass, null);
+  }
+});
+test("CLI: 実物は「判定: 対象外」と「517円 < 下限 1000円」が出る", () => {
+  const r = spawnSync(process.execPath, [CLI, "--file", FIX, "--as-of", "2026-12-22"], { encoding: "utf8" });
+  assert.ok(r.stdout.includes("■ 判定: 対象外（中古プライム1000円以上の条件に満たない）"));
+  assert.ok(r.stdout.includes("中古最安値 517円 < 下限 1000円"));
+  assert.ok(r.stdout.includes("売れ行き判定"));
 });
