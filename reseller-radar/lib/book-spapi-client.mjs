@@ -93,6 +93,12 @@ export function createBookSpapiClient({ env = process.env, fetchImpl, clock, get
     return cfg;
   }
 
+  // salesRanks の classificationRanks / displayGroupRanks に、正の順位が1つでもあるか
+  function hasPositiveRank(it) {
+    const rks = Array.isArray(it && it.salesRanks) ? it.salesRanks : [];
+    return rks.some((rk) => rk && [rk.classificationRanks, rk.displayGroupRanks].some((arr) => Array.isArray(arr) && arr.some((o) => o && typeof o.rank === "number" && o.rank > 0)));
+  }
+
   // ISBN-13 → { status:"found"|"not_found"|"ambiguous", asin, candidates[], salesRank, rankCategory }
   async function lookupAsinByIsbn(isbn) {
     const cfg = config();
@@ -102,8 +108,15 @@ export function createBookSpapiClient({ env = process.env, fetchImpl, clock, get
     const items = j && Array.isArray(j.items) ? j.items.filter((x) => x && typeof x.asin === "string" && x.asin) : [];
     if (!items.length) return { status: "not_found", asin: null, candidates: [] };
     const candidates = items.map((x) => x.asin);
-    if (items.length > 1) return { status: "ambiguous", asin: null, candidates };
-    const it = items[0];
+    let pool = items;
+    if (items.length > 1) {
+      // 本のランキングを持つ候補だけに絞る（中身の無いゴミ登録を機械的に除く）。ちょうど1件のときだけ採用し、推測では選ばない
+      pool = items.filter(hasPositiveRank);
+      if (pool.length !== 1) return { status: "ambiguous", asin: null, candidates };
+    }
+    const it = pool[0];
+    // 注意: salesRank は salesRanks[0] の最初の順位だけを見る。上の絞り込み（hasPositiveRank）は salesRanks 全体を走査するので範囲が違う
+    // （順位が salesRanks[1] 側にしか無い候補は found になっても salesRank: null になる）
     const rk = Array.isArray(it.salesRanks) ? it.salesRanks[0] : null;
     const obj = rk ? (Array.isArray(rk.displayGroupRanks) && rk.displayGroupRanks[0]) || (Array.isArray(rk.classificationRanks) && rk.classificationRanks[0]) || null : null;
     const rank = obj && typeof obj.rank === "number" && obj.rank > 0 ? obj.rank : null;

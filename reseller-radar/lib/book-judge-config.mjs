@@ -18,7 +18,7 @@ const item = (o) => Object.freeze({ source: null, checkedAt: CHECKED, note: null
 export const BOOK_JUDGE_CONFIG = Object.freeze({
   minPrimePrice: item({ value: 1000, confirmed: true, note: "本人指示（2026-12-21）。公式資料ではない。1000円ちょうどは合格" }),
   sellPriceBasis: item({ value: "prime_mint_lowest", confirmed: true, note: "本人の条件の解釈。もう一方は new_buybox（新品Buy Box価格）" }),
-  primeSubConditions: item({ value: Object.freeze(["Mint"]), confirmed: false, source: PRICING_SPEC, note: "画面表記「ほぼ新品」とSubConditionの対応表が公式に無い。実応答（--save-raw）で確認するまで未確定" }),
+  primeSubConditions: item({ value: Object.freeze(["like_new"]), confirmed: false, source: PRICING_SPEC, note: "実応答で確認した実値は acceptable / good / like_new / very_good の4種（確認日 2026-12-23、ASIN 4003310713 の中古15件・ItemCondition=Used・A1VC38T7YXB528）。画面表記「ほぼ新品」が like_new に対応するかは英語名からの推測で、まだ裏が取れていない（未確認）" }),
   primeRule: item({ value: "IsFulfilledByAmazon && PrimeInformation.IsPrime", confirmed: false, source: PRICING_SPEC, note: "項目名は公式定義で確認済み。IsNationalPrime を別扱いにするかは未確認" }),
   requiredHistoryDays: item({ value: 90, confirmed: false, note: "暫定" }),
   historyWindowDays: item({ value: 90, confirmed: false, note: "暫定" }),

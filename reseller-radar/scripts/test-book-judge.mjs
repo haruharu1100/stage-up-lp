@@ -25,13 +25,15 @@ const { createBookSpapiClient } = await import("../lib/book-spapi-client.mjs");
 const { analyzeBook } = await import("../lib/book-judge-run.mjs");
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const fx = (n) => JSON.parse(readFileSync(resolve(ROOT, "scripts/fixtures/book-judge", n), "utf8"));
+// 既存の手書き fixture は SubCondition が "Mint"（旧既定）。実応答の値（like_new）に読み替えて使う。fixture ファイル自体は変更しない
+// 戻し方: 既定値 primeSubConditions を ["Mint"] に戻すときは、この読み替え（と offer() の既定値）も必ず一緒に戻すこと
+const fx = (n) => JSON.parse(readFileSync(resolve(ROOT, "scripts/fixtures/book-judge", n), "utf8").replaceAll('"SubCondition":"Mint"', '"SubCondition":"like_new"'));
 const ISBN = "9784003310717";
 const DAY = 86400000;
 const NOW = Date.parse("2026-12-21T00:00:00Z");
 
 // 手書きの出品を作る
-const offer = (over = {}) => ({ SellerId: "T", SubCondition: "Mint", IsFulfilledByAmazon: true, PrimeInformation: { IsPrime: true, IsNationalPrime: true }, ListingPrice: { CurrencyCode: "JPY", Amount: 4000 }, Shipping: { CurrencyCode: "JPY", Amount: 0 }, IsBuyBoxWinner: false, ...over });
+const offer = (over = {}) => ({ SellerId: "T", SubCondition: "like_new", IsFulfilledByAmazon: true, PrimeInformation: { IsPrime: true, IsNationalPrime: true }, ListingPrice: { CurrencyCode: "JPY", Amount: 4000 }, Shipping: { CurrencyCode: "JPY", Amount: 0 }, IsBuyBoxWinner: false, ...over });
 const usedJson = (offers) => ({ payload: { ASIN: "4003310713", Identifier: { ItemCondition: "Used", ASIN: "4003310713" }, Offers: offers } });
 const used = (price) => parseItemOffers(usedJson([offer({ ListingPrice: { CurrencyCode: "JPY", Amount: price } })]));
 const newOffers = parseItemOffers(fx("offers-new.json"));
@@ -109,7 +111,7 @@ test("5 プライムの中古ほぼ新品0件→unknown(NO_PRIME_MINT_OFFER)。�
   assert.equal(r.verdict, "unknown"); assert.deepEqual(r.reasons, ["NO_PRIME_MINT_OFFER"]);
   assert.equal(r.salePrice, null); assert.equal(r.profit, null);
   assert.equal(r.reference.usedOfferCount, 2);
-  assert.deepEqual(r.reference.usedSubConditionCounts, { Good: 1, Mint: 1 });
+  assert.deepEqual(r.reference.usedSubConditionCounts, { Good: 1, like_new: 1 });
   assert.equal(r.reference.newBuyBox.total, 1500);
   const text = formatBookResultJa(r);
   assert.match(text, /2件/); assert.match(text, /1500円|1,500円/);
@@ -123,12 +125,12 @@ test("6 Mintだが非プライム/プライムだがMFN/プライムだがMint�
   assert.equal(p.ok, true);
   const best = pickLowestPrimeMint(p, BOOK_JUDGE_CONFIG);
   assert.equal(best.sellerId, "S6"); assert.equal(best.total, 1150); // 1100 + 送料50
-  assert.deepEqual(p.usedSubConditionCounts, { Mint: 5, Good: 1 });
+  assert.deepEqual(p.usedSubConditionCounts, { like_new: 5, Good: 1 });
   // 最安(S3 800・S4 700・S5 500)は条件外
   const only = parseItemOffers(usedJson([offer({ IsFulfilledByAmazon: false }), offer({ PrimeInformation: { IsPrime: false } }), offer({ SubCondition: "Good" })]));
   assert.equal(pickLowestPrimeMint(only, BOOK_JUDGE_CONFIG), null);
   // 設定で候補を広げたときだけ Good も入る
-  assert.equal(pickLowestPrimeMint(only, withOverrides(BOOK_JUDGE_CONFIG, { primeSubConditions: ["Mint", "Good"] })).subCondition, "Good");
+  assert.equal(pickLowestPrimeMint(only, withOverrides(BOOK_JUDGE_CONFIG, { primeSubConditions: ["like_new", "Good"] })).subCondition, "Good");
   // 条件が応答に無い（Identifier無し）なら使わない
   assert.equal(pickLowestPrimeMint(parseItemOffers({ payload: { Offers: [offer()] } }), BOOK_JUDGE_CONFIG), null);
 });
@@ -474,9 +476,85 @@ test("29 金額が不正・未指定なら通信が0回（鍵ありの fake clie
 test("30 primeSubConditions を既定から変えたら warnings に出る（既定出力にも出る）", () => {
   const def = J({ overrides: { salesBaseline: 3 } });
   assert.deepEqual(def.warnings, []);
-  const r = J({ overrides: { salesBaseline: 3, primeSubConditions: ["Mint", "Acceptable"] } });
+  const r = J({ overrides: { salesBaseline: 3, primeSubConditions: ["like_new", "Acceptable"] } });
   assert.equal(r.warnings.length, 1);
-  assert.match(r.warnings[0], /中古の状態の条件を既定から変更しています（指定: Mint、Acceptable）。ほぼ新品より状態の悪いものを含む可能性があります/);
+  assert.match(r.warnings[0], /中古の状態の条件を既定から変更しています（指定: like_new、Acceptable）。ほぼ新品より状態の悪いものを含む可能性があります/);
   assert.match(formatBookResultJa(r), /既定から変更しています/); // --debug なし
   assert.doesNotMatch(formatBookResultJa(def), /既定から変更/);
+});
+
+// ───────── 候補が複数のときの絞り込み／中古SubConditionの実値（2026-12-23 実機確認の反映） ─────────
+const catalogWith = (a, b) => ({ items: [a, b] });
+const realBook = (extra = {}) => ({ asin: "4478025819", summaries: [{ itemName: "本物の本" }], salesRanks: [{ marketplaceId: "A1VC38T7YXB528", classificationRanks: [], displayGroupRanks: [{ websiteDisplayGroup: "book_display_on_website", title: "本", rank: 129 }], ...extra }] });
+const junkBook = () => ({ asin: "B094VHFW2W", summaries: [{ itemName: "なし" }], salesRanks: [{ marketplaceId: "A1VC38T7YXB528", classificationRanks: [], displayGroupRanks: [] }] });
+const lookupWith = async (json) => {
+  const cl = createBookSpapiClient({ env: ENV, getToken: async () => "tok", fetchImpl: async () => ({ ok: true, status: 200, json: async () => json }), clock: fakeClock() });
+  return cl.lookupAsinByIsbn("9784478025819");
+};
+
+test("31 2候補で displayGroupRanks に rank>0 があるのは1つだけ→found（本物側）。candidates は2つとも残る", async () => {
+  const r = await lookupWith(catalogWith(junkBook(), realBook()));
+  assert.equal(r.status, "found");
+  assert.equal(r.asin, "4478025819");
+  assert.deepEqual(r.candidates, ["B094VHFW2W", "4478025819"]);
+  assert.equal(r.salesRank, 129);
+});
+
+test("32 2候補で classificationRanks に rank>0 があるのは1つだけ→found（displayGroupRanks が空でも拾う）", async () => {
+  const real = { asin: "4478025819", summaries: [{ itemName: "本物の本" }], salesRanks: [{ classificationRanks: [{ classificationId: "x", title: "本", rank: 55 }], displayGroupRanks: [] }] };
+  const r = await lookupWith(catalogWith(real, junkBook()));
+  assert.equal(r.status, "found");
+  assert.equal(r.asin, "4478025819");
+  assert.deepEqual(r.candidates, ["4478025819", "B094VHFW2W"]);
+  assert.equal(r.salesRank, 55);
+});
+
+test("33 2候補とも rank>0 を持つ→ambiguous（推測で選ばない）", async () => {
+  const other = { ...realBook(), asin: "B0OTHERBOOK" };
+  const r = await lookupWith(catalogWith(realBook(), other));
+  assert.equal(r.status, "ambiguous");
+  assert.equal(r.asin, null);
+  assert.deepEqual(r.candidates, ["4478025819", "B0OTHERBOOK"]);
+});
+
+test("34 2候補とも rank を持たない→ambiguous（既存 catalog-ambiguous.json）", async () => {
+  const r = await lookupWith(fx("catalog-ambiguous.json"));
+  assert.equal(r.status, "ambiguous");
+  assert.equal(r.asin, null);
+  assert.equal(r.candidates.length, 2);
+});
+
+test("35 単独候補はランキングが無くても found のまま", async () => {
+  const r = await lookupWith({ items: [junkBook()] });
+  assert.equal(r.status, "found");
+  assert.equal(r.asin, "B094VHFW2W");
+  assert.equal(r.salesRank, null);
+});
+
+test("36 primeSubConditions の既定は like_new・confirmed は false のまま（画面表記との対応は未確認）", () => {
+  assert.deepEqual([...BOOK_JUDGE_CONFIG.primeSubConditions.value], ["like_new"]);
+  assert.equal(BOOK_JUDGE_CONFIG.primeSubConditions.confirmed, false);
+  assert.match(BOOK_JUDGE_CONFIG.primeSubConditions.note, /2026-12-23/);
+  assert.match(BOOK_JUDGE_CONFIG.primeSubConditions.note, /4003310713/);
+});
+
+test("37 不正な順位（0 / null / 文字列 / salesRanks なし）の候補は除かれ、正の順位を持つ側が found になる", async () => {
+  const bads = [
+    { asin: "B0BADZERO", salesRanks: [{ classificationRanks: [{ rank: 0 }], displayGroupRanks: [{ rank: 0 }] }] },
+    { asin: "B0BADNULL", salesRanks: [{ classificationRanks: [{ rank: null }], displayGroupRanks: [{ rank: null }] }] },
+    { asin: "B0BADSTR", salesRanks: [{ classificationRanks: [{ rank: "129" }], displayGroupRanks: [{ rank: "129" }] }] },
+    { asin: "B0NORANKS" },
+  ];
+  for (const bad of bads) {
+    const r = await lookupWith(catalogWith(bad, realBook()));
+    assert.equal(r.status, "found", bad.asin);
+    assert.equal(r.asin, "4478025819", bad.asin);
+    assert.deepEqual(r.candidates, [bad.asin, "4478025819"], bad.asin);
+  }
+});
+
+test("38 実応答の acceptable / good / very_good は既定（like_new）で除外され pickLowestPrimeMint は null", () => {
+  const p = parseItemOffers(usedJson(["acceptable", "good", "very_good"].map((c) => offer({ SubCondition: c }))));
+  assert.equal(p.ok, true);
+  assert.equal(pickLowestPrimeMint(p, BOOK_JUDGE_CONFIG), null);
 });
