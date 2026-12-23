@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { stopLabel } from "@/lib/stop-labels.mjs";
 
 function yen(n) {
   return n == null ? "—" : "¥" + (Number(n) || 0).toLocaleString("ja-JP");
@@ -13,7 +14,7 @@ function jst(s) {
 
 const STOP_LABEL = {
   TIME_BUDGET: "時間の上限で区切り（未処理は次回へ）",
-  KEEPA_TOKENS: "Keepa残量で区切り（次回続きから）",
+  KEEPA_QUOTA_LOW: "Keepa残量で区切り（次回続きから）",
   CANCELED: "取り消し",
   QUEUE_EMPTY: "未処理なし（すべて処理済み）",
   KEEPA_KEY_MISSING: "KeepaキーがMacに未設定",
@@ -136,7 +137,7 @@ export default function HomePage() {
           <div style={{ fontSize: 13, color: "#55617a", margin: "4px 0" }}>{searchRun.message || ""}</div>
           <div style={{ fontSize: 12, color: "#98a2b3" }} className="mono">
             開始 {jst(searchRun.startedAt)} ／ 最初の結果 {jst(searchRun.firstResultAt)} ／ 終了 {jst(searchRun.finishedAt)}
-            {searchRun.stopReason ? ` ／ 区切り理由: ${STOP_LABEL[searchRun.stopReason] || searchRun.stopReason}` : ""}
+            {searchRun.stopReason ? ` ／ 区切り理由: ${stopLabel(STOP_LABEL, searchRun.stopReason)}` : ""}
             {searchRun.queueRemaining != null ? ` ／ 未処理 ${searchRun.queueRemaining}件` : ""}
           </div>
         </div>

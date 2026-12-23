@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test scripts/test-matching.mjs scripts/test-identifiers.mjs scripts/test-price-risk.mjs scripts/test-profit.mjs scripts/test-keepa-fees.mjs scripts/test-offer-dedup.mjs scripts/test-run-metrics.mjs scripts/test-price-clean.mjs scripts/test-search-runs.mjs scripts/test-product-catalog.mjs scripts/test-explore-routes.mjs scripts/test-search-budget.mjs scripts/test-ab-test.mjs scripts/test-spapi-fees.mjs scripts/test-category-filter.mjs scripts/test-price-crosscheck.mjs scripts/test-hardening-20260925.mjs scripts/test-amazon-spapi.mjs scripts/test-queue-pick.mjs scripts/test-reverse-content-match.mjs",
+    "test": "node --test scripts/test-stop-labels.mjs scripts/test-matching.mjs scripts/test-identifiers.mjs scripts/test-price-risk.mjs scripts/test-profit.mjs scripts/test-keepa-fees.mjs scripts/test-offer-dedup.mjs scripts/test-run-metrics.mjs scripts/test-price-clean.mjs scripts/test-search-runs.mjs scripts/test-product-catalog.mjs scripts/test-explore-routes.mjs scripts/test-search-budget.mjs scripts/test-ab-test.mjs scripts/test-spapi-fees.mjs scripts/test-category-filter.mjs scripts/test-price-crosscheck.mjs scripts/test-hardening-20260925.mjs scripts/test-amazon-spapi.mjs scripts/test-queue-pick.mjs scripts/test-reverse-content-match.mjs",
     "backtest": "node scripts/backtest-findings.mjs",
     "gate-test": "node scripts/test-gate.mjs"
   },

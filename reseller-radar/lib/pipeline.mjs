@@ -109,7 +109,7 @@ async function budgetStop(b, { checkTokens = false } = {}) {
     b.lastTokens = await keepaTokensLeft();
     recordKeepaTokensLeft(b.lastTokens);
     if (b.lastTokens != null && b.lastTokens < b.tokenFloor) {
-      if (!b.waitForTokens) return (b.stopReason = "KEEPA_TOKENS");
+      if (!b.waitForTokens) return (b.stopReason = "KEEPA_QUOTA_LOW");
       // 補充を待つ（1分ごとに残量を確認）。時間予算が尽きたら止める。
       while (b.lastTokens != null && b.lastTokens < b.resumeTokens) {
         if (b.maxMs > 0 && Date.now() - b.startedAt + 60000 >= b.maxMs) return (b.stopReason = "TIME_BUDGET");

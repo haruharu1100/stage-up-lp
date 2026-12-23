@@ -10,6 +10,7 @@ import os from "os";
 import { claimNextRun, heartbeatRun, completeRun, failRun, RUN_STATUS, isCancelRequested } from "../lib/search-runs.mjs";
 import { runPipeline, createBudget } from "../lib/pipeline.mjs";
 import { reverifyFinding } from "../lib/reverify.mjs";
+import { stopLabel } from "../lib/stop-labels.mjs";
 import { reportWorkerStatus } from "../lib/worker-status.mjs";
 import { run } from "../lib/db.js";
 
@@ -25,7 +26,7 @@ process.on("SIGINT", () => (stopping = true));
 
 const STOP_LABEL = {
   TIME_BUDGET: "時間の上限に達したため区切りました（未処理はキューに残り、次回続きから処理します）",
-  KEEPA_TOKENS: "Amazon照合（Keepa）の残量が少ないため区切りました（次回続きから処理します）",
+  KEEPA_QUOTA_LOW: "Amazon照合（Keepa）の残量が少ないため区切りました（次回続きから処理します）",
   ITEM_BUDGET: "件数の上限に達したため区切りました",
   CANCELED: "取り消しました（それまでの結果は保存済み）",
   QUEUE_EMPTY: "未処理の商品をすべて処理しました",
@@ -55,7 +56,7 @@ async function processSearch(runRow) {
     extracted: res.fetchSummary.newItems,
     matched: res.process.processed,
     saved,
-    message: `${STOP_LABEL[res.stopReason] || res.stopReason}。取得: 正常${res.fetchSummary.ok}・失敗${res.fetchSummary.failed}・0件${res.fetchSummary.empty}・認証/規約待ち${res.fetchSummary.waiting}。照合${res.process.processed}件、保存${saved}件、未処理${res.queue.pending}件。`,
+    message: `${stopLabel(STOP_LABEL, res.stopReason)}。取得: 正常${res.fetchSummary.ok}・失敗${res.fetchSummary.failed}・0件${res.fetchSummary.empty}・認証/規約待ち${res.fetchSummary.waiting}。照合${res.process.processed}件、保存${saved}件、未処理${res.queue.pending}件。`,
     errors_json: JSON.stringify(res.process.counts),
   });
   return res;

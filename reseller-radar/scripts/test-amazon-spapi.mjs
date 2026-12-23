@@ -24,8 +24,8 @@ const amazon = await import("../lib/amazon.js");
 const { noMarketActivity, keepaTokensLeft } = await import("../lib/pipeline.mjs");
 const { _resetSpapiCaches } = await import("../lib/spapi-fees.mjs");
 
-const SECRET = "TEST-SECRET-VALUE-aaa111";
-const REFRESH = "TEST-REFRESH-VALUE-bbb222";
+const SECRET = "DUMMY-SECRET-VALUE-aaa111";
+const REFRESH = "DUMMY-REFRESH-VALUE-bbb222";
 const realFetch = globalThis.fetch;
 
 // ── 固定データ（実測の抜粋） ─────────────────────────────

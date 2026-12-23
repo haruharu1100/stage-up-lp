@@ -286,7 +286,7 @@ test("18 しきい値が PROFIT_CONFIG と同じ参照で、別の数字が置�
 });
 
 // ───────── 19 クライアント ─────────
-const ENV = { SP_CLIENT_ID: "test-id", SP_CLIENT_SECRET: "test-secret-xyz", SP_REFRESH_TOKEN: "test-refresh-abc" };
+const ENV = { SP_CLIENT_ID: "test-id", SP_CLIENT_SECRET: "dummy-secret-xyz", SP_REFRESH_TOKEN: "dummy-refresh-abc" };
 function fakeClock() { const c = { t: 1000, sleeps: [], now: () => c.t, sleep: async (ms) => { c.sleeps.push(ms); c.t += ms; } }; return c; }
 
 test("19 クライアント: URLに ItemCondition=Used と MarketplaceId／429を再試行／404はnull", async () => {
@@ -313,8 +313,8 @@ test("19 クライアント: URLに ItemCondition=Used と MarketplaceId／429�
   await cl2.getItemOffers("A", "Used"); await cl2.getItemOffers("A", "New");
   assert.ok(clk2.sleeps.includes(2200));
   // 鍵の値がエラー文に出ない
-  const clLeak = createBookSpapiClient({ env: ENV, clock: fakeClock(), getToken: async () => { throw new Error("bad test-secret-xyz and test-refresh-abc"); }, fetchImpl: async () => ({}) });
-  await assert.rejects(clLeak.getItemOffers("A", "Used"), (e) => !/test-secret-xyz|test-refresh-abc/.test(e.message));
+  const clLeak = createBookSpapiClient({ env: ENV, clock: fakeClock(), getToken: async () => { throw new Error(`bad ${ENV.SP_CLIENT_SECRET} and ${ENV.SP_REFRESH_TOKEN}`); }, fetchImpl: async () => ({}) });
+  await assert.rejects(clLeak.getItemOffers("A", "Used"), (e) => !e.message.includes(ENV.SP_CLIENT_SECRET) && !e.message.includes(ENV.SP_REFRESH_TOKEN));
   // 鍵なし
   const clNone = createBookSpapiClient({ env: {}, clock: fakeClock() });
   assert.equal(clNone.isConfigured(), false);
