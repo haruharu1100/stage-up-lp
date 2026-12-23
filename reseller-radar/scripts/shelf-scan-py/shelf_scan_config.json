@@ -1,0 +1,231 @@
+{
+  "_note": "棚写真スキャンの閾値・重み・費用。すべて暫定値（confirmed:false）。実行時に --override で上書きできる。PythonとNodeの両方が読む。",
+  "image": {
+    "minLongSidePx": {
+      "value": 3000,
+      "confirmed": false,
+      "note": "依頼時の指示値（長辺3000画素以上）。測定ではない。"
+    },
+    "maxLongSidePx": {
+      "value": 4032,
+      "confirmed": false,
+      "note": "依頼時の指示値（長辺4032画素に縮小）。測定ではない。"
+    },
+    "tiltCorrectMaxDeg": {
+      "value": 5,
+      "confirmed": false,
+      "note": "依頼時の指示値（傾き5度以内）。測定ではない。"
+    },
+    "tiltLineMaxDeg": {
+      "value": 8,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "shelfLineMinWidthRatio": {
+      "value": 0.6,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "shelfMarginPx": {
+      "value": 6,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "minBandEdgeRatio": {
+      "value": 0.35,
+      "confirmed": false,
+      "note": "合成棚（壁・床の帯が混ざる）で、棚の帯の判定が崩れた事例から0.35に調整。実写は未測定。"
+    },
+    "minBandHeightRatio": {
+      "value": 0.08,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "minSpineGapPx": {
+      "value": 28,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "minSpineWidthPx": {
+      "value": 34,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "tooWideRatio": {
+      "value": 3,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "boundaryStdK": {
+      "value": 0.5,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    },
+    "smoothPx": {
+      "value": 5,
+      "confirmed": false,
+      "note": "設計時に置いた値。合成棚で動作は確認したが、この値を振って最適化してはいない。実写は未測定。"
+    }
+  },
+  "match": {
+    "weightTitle": {
+      "value": 0.6,
+      "confirmed": false,
+      "note": "設計時の重み（題名0.6・著者0.25・レーベル0.15）。重みを振った試験はしていない。"
+    },
+    "weightAuthor": {
+      "value": 0.25,
+      "confirmed": false,
+      "note": "同上。"
+    },
+    "weightLabel": {
+      "value": 0.15,
+      "confirmed": false,
+      "note": "同上。"
+    },
+    "acceptMinS1": {
+      "value": 0.35,
+      "confirmed": false,
+      "note": "設計時の値。崩し試験は比と差だけを振っており、この値は振っていない。"
+    },
+    "acceptMinRatio": {
+      "value": 1.1,
+      "confirmed": false,
+      "note": "崩し試験1,000作品(罠込み1,300件x4段階=5,200入力)で決定・2026-12-23・誤採用0。比較は1位と他作品で値に差がある項目だけで行う。結果: ~/ShelfScanIndex/threshold_trial_2026-12-23.json"
+    },
+    "acceptMinGap": {
+      "value": 0.1,
+      "confirmed": false,
+      "note": "同上。誤採用になった7件の実際の差は 0.026〜0.0699（最大0.0699 ≤ 0.07）。0.10は最大値に対し43%の余裕があるため維持（2026-12-23判断）"
+    },
+    "acceptMinTitleJaccard": {
+      "value": 0.4,
+      "confirmed": false,
+      "note": "設計時の値。崩し試験では振っていない。"
+    },
+    "discardBelowS1": {
+      "value": 0.25,
+      "confirmed": false,
+      "note": "設計時の値。崩し試験では振っていない。"
+    },
+    "vetoAuthorBelow": {
+      "value": 0.3,
+      "confirmed": false,
+      "note": "設計時の値。振っていない。著者が合わない本を取り消す強さは未測定。"
+    },
+    "vetoLabelBelow": {
+      "value": 0.3,
+      "confirmed": false,
+      "note": "設計時の値。振っていない。"
+    },
+    "gramMaxDf": {
+      "value": 20000,
+      "confirmed": false,
+      "note": "索引の検索速度のための上限。精度への影響は未測定。"
+    },
+    "candidateTopTitle": {
+      "value": 300,
+      "confirmed": false,
+      "note": "検索速度のための件数。精度への影響は未測定。"
+    },
+    "candidateTopAuthor": {
+      "value": 300,
+      "confirmed": false,
+      "note": "検索速度のための件数。精度への影響は未測定。"
+    },
+    "editionMinGap": {
+      "value": 0.15,
+      "confirmed": false,
+      "note": "設計時の値。同じ巻の複数の版をレーベルで決める差。実例は ONE PIECE 1巻（1997年版と2020年版）の1作品での確認のみ。"
+    },
+    "wholeMinTitleJaccard": {
+      "value": 0.8,
+      "confirmed": false,
+      "note": "n=1・暫定。根拠は合成棚で出た誤採用1件（題名一致0.44の誤採用を止める値として0.80に置いた）のみ。他の値は試していない。"
+    },
+    "titleMinConf": {
+      "value": 40,
+      "confirmed": false,
+      "note": "設計時の値。OCRの信頼度と題名の正誤の関係は実写で測っていない。"
+    },
+    "otherMinChars": {
+      "value": 2,
+      "confirmed": false,
+      "note": "設計時の値（著者・レーベル欄として扱う最低文字数）。振っていない。"
+    },
+    "explainMin": {
+      "value": 0.3,
+      "confirmed": false,
+      "note": "設計時の値。著者かレーベルのどちらの欄かを決める一致の下限。振っていない。"
+    },
+    "volumeMinConf": {
+      "value": 60,
+      "confirmed": false,
+      "note": "合成背表紙656本（巻1〜30）を本物の経路（切り分け→文字領域→read_volume）に通した測定（shelf_volume_ocr_trial.py・2026-12-23）で、全候補が一致した261読みの信頼度は二極化した。95以上=125件すべて正しい／20未満=136件すべて誤り／20〜94=0件。この範囲では60でも90でも同じ集合になる。実写は未測定（合成の文字はきれいで、実写はこれより悪い可能性が高い）。"
+    },
+    "volumeStrictMinConf": {
+      "value": 90,
+      "confirmed": false,
+      "note": "巻の数字を読んだ情報源すべて（1か所でも2か所一致でも、それぞれ）に要求する。測定（shelf_volume_ocr_trial.py・合成656本）では信頼度95以上の125件に取り違え0（95%信頼で上限約2.4%）、20〜94の読みは0件。90の根拠はこの測定のみで、実写は未測定・暫定。"
+    },
+    "volumeConfusablePairs": {
+      "value": "3-8,1-7",
+      "confirmed": false,
+      "note": "測定では取り違えは観測されず、この一覧は保険（3-8・1-7は一般に知られる代表例で、測って決めたものではない）。本物の経路の測定（合成656本）で個々の読みに出た取り違えは 4→5/8/0、9→5/8/6 など約25種で、すべて信頼度20未満であり、信頼度の条件で既に除外される。3↔8・1↔7 は観測0件。観測された対は信頼度の条件で除外済みのため一覧には加えていない（加えると4・9・5・6・8・0を含む巻が大量に黄になる）。推測で対を増やさない。"
+    },
+    "indexStaleDays": {
+      "value": 35,
+      "confirmed": false,
+      "note": "運用上の目安（月1回更新＋余裕）。測定ではない。"
+    }
+  },
+  "index": {
+    "maxMissingRatio": {
+      "value": 0.01,
+      "confirmed": false,
+      "note": "依頼時の指示値（9784のISBNのうち取れなかった割合1%まで）。2026-12-23の実績は0.0018%。"
+    },
+    "fetchBatchSize": {
+      "value": 500,
+      "confirmed": false,
+      "note": "openBDへの1回の取得件数。175万件の作成で500件で動いた実績がある。最適値かは未測定。"
+    },
+    "fetchBatchSizeMin": {
+      "value": 250,
+      "confirmed": false,
+      "note": "失敗時に減らす下限。振っていない。"
+    }
+  },
+  "judge": {
+    "maxJudge": {
+      "value": 60,
+      "confirmed": false,
+      "note": "依頼時の指示値。"
+    },
+    "assumedBuyPrice": {
+      "value": 110,
+      "confirmed": false,
+      "note": "依頼時の指示値（仮定の仕入れ値）。実際の値札は読まない。"
+    },
+    "inboundShipping": {
+      "value": 100,
+      "confirmed": false,
+      "note": "依頼時の指示値（仮定）。実際の費用は未測定。"
+    },
+    "packingCost": {
+      "value": 30,
+      "confirmed": false,
+      "note": "依頼時の指示値（仮定）。実際の費用は未測定。"
+    },
+    "allowanceCost": {
+      "value": 50,
+      "confirmed": false,
+      "note": "依頼時の指示値（仮定）。実際の費用は未測定。"
+    },
+    "offersCacheHours": {
+      "value": 6,
+      "confirmed": false,
+      "note": "依頼時の指示値（6時間）。"
+    }
+  }
+}
